@@ -15,7 +15,9 @@ class TodayScreen extends StatefulWidget {
   final List<ClassSession> allClasses;
   final DateTime Function()? nowProvider;
   final Future<void> Function()? onRefresh;
+  final VoidCallback? onOpenScanner;
   final bool isOffline;
+  final bool isPersonalSchedule;
   final bool enableNotifications;
 
   const TodayScreen({
@@ -23,7 +25,9 @@ class TodayScreen extends StatefulWidget {
     required this.allClasses,
     this.nowProvider,
     this.onRefresh,
+    this.onOpenScanner,
     this.isOffline = false,
+    this.isPersonalSchedule = false,
     this.enableNotifications = true,
   });
 
@@ -274,48 +278,55 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(18, 12, 18, 110),
       children: [
-        // Header: Section badge + Today date + Reminder bell
+        // Header: Section badge + Today date + AI Scan + Reminder bell
         Row(
           children: [
-            Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 7,
-              ),
-              decoration: BoxDecoration(
-                color: AppPalette.cardDark,
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: AppPalette.borderSubtle),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.school_rounded,
-                    size: 16,
-                    color: AppPalette.electricBlue,
-                  ),
-                  const SizedBox(width: 6),
-                  const Text(
-                    kSectionName,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: AppPalette.inkWhite,
-                    ),
-                  ),
-                  if (widget.isOffline) ...[
-                    const SizedBox(width: 6),
+            Flexible(
+              flex: 0,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 7,
+                ),
+                decoration: BoxDecoration(
+                  color: AppPalette.cardDark,
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(color: AppPalette.borderSubtle),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                     const Icon(
-                      Icons.cloud_off_rounded,
-                      size: 13,
-                      color: AppPalette.flameOrange,
+                      Icons.school_rounded,
+                      size: 15,
+                      color: AppPalette.electricBlue,
                     ),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        widget.isPersonalSchedule ? 'My Schedule' : kSectionName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: AppPalette.inkWhite,
+                        ),
+                      ),
+                    ),
+                    if (widget.isOffline) ...[
+                      const SizedBox(width: 5),
+                      const Icon(
+                        Icons.cloud_off_rounded,
+                        size: 13,
+                        color: AppPalette.flameOrange,
+                      ),
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 6),
             Expanded(
               child: Text(
                 '$todayName · $dateSubtitle',
@@ -323,19 +334,43 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 12,
                   fontWeight: FontWeight.w600,
                   color: AppPalette.inkMuted,
                 ),
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 8),
+            if (widget.onOpenScanner != null) ...[
+              InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: widget.onOpenScanner,
+                child: Tooltip(
+                  message: 'Scan Study Load with AI',
+                  child: Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: AppPalette.cardDark,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: AppPalette.borderSubtle),
+                    ),
+                    child: const Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 18,
+                      color: AppPalette.electricBlue,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
             InkWell(
               borderRadius: BorderRadius.circular(20),
               onTap: () => _showRemindersSheet(now),
               child: Container(
-                width: 38,
-                height: 38,
+                width: 36,
+                height: 36,
                 decoration: BoxDecoration(
                   color: AppPalette.cardDark,
                   shape: BoxShape.circle,

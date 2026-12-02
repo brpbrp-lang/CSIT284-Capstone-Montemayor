@@ -11,14 +11,18 @@ class WeeklyScreen extends StatefulWidget {
   final List<ClassSession> allClasses;
   final DateTime Function()? nowProvider;
   final Future<void> Function()? onRefresh;
+  final VoidCallback? onOpenScanner;
   final bool isOffline;
+  final bool isPersonalSchedule;
 
   const WeeklyScreen({
     super.key,
     required this.allClasses,
     this.nowProvider,
     this.onRefresh,
+    this.onOpenScanner,
     this.isOffline = false,
+    this.isPersonalSchedule = false,
   });
 
   @override
@@ -174,18 +178,18 @@ class _WeeklyScreenState extends State<WeeklyScreen>
                 borderRadius: BorderRadius.circular(20),
                 border: Border.all(color: AppPalette.borderSubtle),
               ),
-              child: const Row(
+              child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(
+                  const Icon(
                     Icons.calendar_month_rounded,
                     size: 15,
                     color: AppPalette.electricBlue,
                   ),
-                  SizedBox(width: 6),
+                  const SizedBox(width: 6),
                   Text(
-                    kSectionName,
-                    style: TextStyle(
+                    widget.isPersonalSchedule ? 'My Schedule' : kSectionName,
+                    style: const TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
                       color: AppPalette.inkWhite,
@@ -194,6 +198,27 @@ class _WeeklyScreenState extends State<WeeklyScreen>
                 ],
               ),
             ),
+            if (widget.onOpenScanner != null) ...[
+              const SizedBox(width: 8),
+              InkWell(
+                borderRadius: BorderRadius.circular(20),
+                onTap: widget.onOpenScanner,
+                child: Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: AppPalette.cardDark,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: AppPalette.borderSubtle),
+                  ),
+                  child: const Icon(
+                    Icons.auto_awesome_rounded,
+                    size: 18,
+                    color: AppPalette.electricBlue,
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
         const SizedBox(height: 16),

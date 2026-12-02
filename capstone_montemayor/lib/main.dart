@@ -8,8 +8,11 @@ import 'data/dummy_data.dart';
 import 'models/class_session.dart';
 import 'screens/today_screen.dart';
 import 'screens/weekly_screen.dart';
+import 'services/local_schedule_service.dart';
 import 'services/notification_service.dart';
+import 'services/study_load_ai_service.dart';
 import 'theme/subject_colors.dart';
+import 'widgets/study_load_import_sheet.dart';
 
 const String kFirebaseDbHost =
     'capstone-montemayor-default-rtdb.asia-southeast1.firebasedatabase.app';
@@ -109,11 +112,13 @@ class _HomeShellState extends State<HomeShell> {
 
   late final http.Client _client;
   late final bool _ownsClient;
+  final LocalScheduleService _storageService = LocalScheduleService();
 
   int _selectedIndex = 0;
   List<ClassSession> _classes = [];
   bool _isLoading = true;
   bool _isOffline = false;
+  bool _isPersonalSchedule = false;
   String? _error;
 
   @override
@@ -126,9 +131,62 @@ class _HomeShellState extends State<HomeShell> {
       _classes = List<ClassSession>.from(widget.initialClasses!);
       _isLoading = false;
       _isOffline = false;
-    } else {
+    } else if (widget.httpClient != null) {
       _loadClasses();
+    } else {
+      _loadInitialSchedule();
     }
+  }
+
+  Future<void> _loadInitialSchedule() async {
+    final saved = await _storageService.loadSchedule();
+    if (!mounted) return;
+    if (saved != null && saved.isNotEmpty) {
+      setState(() {
+        _classes = saved;
+        _isLoading = false;
+        _isOffline = false;
+        _isPersonalSchedule = true;
+        _error = null;
+      });
+      if (widget.enableNotifications) {
+        await NotificationService.instance.scheduleWeeklyClassReminders(saved);
+      }
+      return;
+    }
+    await _loadClasses();
+  }
+
+  Future<void> _openStudyLoadScanner() async {
+    await StudyLoadImportSheet.show(
+      context,
+      storageService: _storageService,
+      aiService: StudyLoadAiService(httpClient: widget.httpClient),
+      hasPersonalSchedule: _isPersonalSchedule,
+      onScheduleImported: (imported) async {
+        await _storageService.saveSchedule(imported);
+        if (!mounted) return;
+        setState(() {
+          _classes = imported;
+          _isPersonalSchedule = true;
+          _isOffline = false;
+          _error = null;
+        });
+        if (widget.enableNotifications) {
+          await NotificationService.instance
+              .scheduleWeeklyClassReminders(imported);
+        }
+        _showSyncSnackBar(
+          'Saved ${imported.length} classes & updated 10-min reminders.',
+        );
+      },
+      onResetToDefault: () async {
+        await _storageService.clearSchedule();
+        if (!mounted) return;
+        setState(() => _isPersonalSchedule = false);
+        await _loadClasses();
+      },
+    );
   }
 
   @override
@@ -398,7 +456,8 @@ class _HomeShellState extends State<HomeShell> {
       );
     } else {
       final refreshCallback =
-          widget.initialClasses == null || widget.httpClient != null
+          !_isPersonalSchedule &&
+                  (widget.initialClasses == null || widget.httpClient != null)
               ? () => _loadClasses(isRefresh: true)
               : null;
 
@@ -406,13 +465,17 @@ class _HomeShellState extends State<HomeShell> {
         TodayScreen(
           allClasses: _classes,
           onRefresh: refreshCallback,
+          onOpenScanner: _openStudyLoadScanner,
           isOffline: _isOffline,
+          isPersonalSchedule: _isPersonalSchedule,
           enableNotifications: widget.enableNotifications,
         ),
         WeeklyScreen(
           allClasses: _classes,
           onRefresh: refreshCallback,
+          onOpenScanner: _openStudyLoadScanner,
           isOffline: _isOffline,
+          isPersonalSchedule: _isPersonalSchedule,
         ),
       ];
       bodyContent = IndexedStack(
