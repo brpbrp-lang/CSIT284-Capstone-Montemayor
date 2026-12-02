@@ -57,6 +57,21 @@ add_subdirectory("runner")
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# C++/WinRT plugins (on-device OCR and Windows notifications) rely on coroutines.
+# Flutter compiles plugins as C++17, so C++/WinRT falls back to the deprecated
+# <experimental/coroutine> path that Visual Studio 18 (MSVC 14.5x) now rejects
+# with "error STL1011". Building just these third-party targets as C++20 uses the
+# standard <coroutine> header instead, and /WX- keeps their headers from failing
+# the build over warnings we cannot fix upstream.
+foreach(_winrt_plugin flutter_ocr_native_plugin flutter_local_notifications_windows)
+  if(TARGET ${_winrt_plugin})
+    target_compile_features(${_winrt_plugin} PRIVATE cxx_std_20)
+    target_compile_definitions(${_winrt_plugin} PRIVATE
+      _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+    target_compile_options(${_winrt_plugin} PRIVATE /WX-)
+  endif()
+endforeach()
+
 
 # === Installation ===
 # Support files are copied into place next to the executable, so that it can
