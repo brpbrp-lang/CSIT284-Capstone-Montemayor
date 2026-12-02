@@ -1,15 +1,22 @@
 import 'dart:convert';
-import 'package:shared_preferences/shared_preferences.dart';
-import '../models/class_session.dart';
 
-/// Persists the user's personal imported schedule and Gemini API key locally.
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/class_session.dart';
+import '../models/student_type.dart';
+
+/// Persists the user's personal imported schedule, student type and Gemini API
+/// key locally.
 class LocalScheduleService {
   static const String _scheduleKey = 'personal_schedule_v1';
   static const String _apiKeyPref = 'gemini_api_key_v1';
+  static const String _studentTypeKey = 'student_type_v1';
+  static const String _setupCompleteKey = 'setup_complete_v1';
 
   /// Optional build-time API key passed via `--dart-define=GEMINI_API_KEY=...`.
-  static const String envGeminiApiKey =
-      String.fromEnvironment('GEMINI_API_KEY');
+  static const String envGeminiApiKey = String.fromEnvironment(
+    'GEMINI_API_KEY',
+  );
 
   Future<List<ClassSession>?> loadSchedule() async {
     final prefs = await SharedPreferences.getInstance();
@@ -51,6 +58,37 @@ class LocalScheduleService {
   Future<void> clearSchedule() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_scheduleKey);
+  }
+
+  /// The student type picked during setup, or null if the user skipped it.
+  Future<StudentType?> loadStudentType() async {
+    final prefs = await SharedPreferences.getInstance();
+    return StudentType.tryParse(prefs.getString(_studentTypeKey));
+  }
+
+  Future<void> saveStudentType(StudentType type) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_studentTypeKey, type.key);
+  }
+
+  /// True once setup has been completed or dismissed ("Set up later"). Kept
+  /// separate from the schedule so an empty timetable does not re-open setup
+  /// on every launch.
+  Future<bool> isSetupComplete() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_setupCompleteKey) ?? false;
+  }
+
+  Future<void> markSetupComplete() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_setupCompleteKey, true);
+  }
+
+  /// Clears the setup answers without touching the saved schedule or API key.
+  Future<void> clearSetup() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_studentTypeKey);
+    await prefs.remove(_setupCompleteKey);
   }
 
   Future<String> loadApiKey() async {

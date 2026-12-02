@@ -1,17 +1,24 @@
 import 'dart:async';
 import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+
 import '../data/dummy_data.dart';
 import '../models/class_session.dart';
+import '../models/student_type.dart';
 import '../theme/subject_colors.dart';
 import '../widgets/class_card.dart';
+import '../widgets/student_type_strip.dart';
 
 class WeeklyScreen extends StatefulWidget {
   final List<ClassSession> allClasses;
   final DateTime Function()? nowProvider;
   final Future<void> Function()? onRefresh;
   final VoidCallback? onOpenScanner;
+  final VoidCallback? onOpenSetup;
+  final VoidCallback? onAddClass;
+  final StudentType? studentType;
   final bool isOffline;
   final bool isPersonalSchedule;
 
@@ -21,6 +28,9 @@ class WeeklyScreen extends StatefulWidget {
     this.nowProvider,
     this.onRefresh,
     this.onOpenScanner,
+    this.onOpenSetup,
+    this.onAddClass,
+    this.studentType,
     this.isOffline = false,
     this.isPersonalSchedule = false,
   });
@@ -54,16 +64,13 @@ class _WeeklyScreenState extends State<WeeklyScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    final todayName =
-        DateFormat('EEEE').format((widget.nowProvider ?? DateTime.now)());
+    final todayName = DateFormat('EEEE')
+        .format((widget.nowProvider ?? DateTime.now)());
     final foundIndex = _days.indexOf(todayName);
     _selectedDayIndex = foundIndex >= 0 ? foundIndex : 0;
-    _refreshTimer = Timer.periodic(
-      const Duration(seconds: 30),
-      (_) {
-        if (mounted) setState(() {});
-      },
-    );
+    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
@@ -97,13 +104,18 @@ class _WeeklyScreenState extends State<WeeklyScreen>
     final now = (widget.nowProvider ?? DateTime.now)();
     final todayName = DateFormat('EEEE').format(now);
     final todayIndex = days.indexOf(todayName);
-    final isSelectedToday = selectedDay.toLowerCase() == todayName.toLowerCase();
+    final isSelectedToday =
+        selectedDay.toLowerCase() == todayName.toLowerCase();
     final currentMinutes = now.hour * 60 + now.minute;
 
-    final dayClasses = widget.allClasses
-        .where((c) => c.dayOfWeek.trim().toLowerCase() == selectedDay.toLowerCase())
-        .toList()
-      ..sort((a, b) => a.startTotalMinutes.compareTo(b.startTotalMinutes));
+    final dayClasses =
+        widget.allClasses
+            .where(
+              (c) =>
+                  c.dayOfWeek.trim().toLowerCase() == selectedDay.toLowerCase(),
+            )
+            .toList()
+          ..sort((a, b) => a.startTotalMinutes.compareTo(b.startTotalMinutes));
 
     final totalMinutes = dayClasses.fold<int>(
       0,
@@ -135,10 +147,7 @@ class _WeeklyScreenState extends State<WeeklyScreen>
             const SizedBox(width: 8),
             if (widget.isOffline) ...[
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 9,
-                  vertical: 6,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
                 decoration: BoxDecoration(
                   color: AppPalette.flameOrange.withValues(alpha: 0.16),
                   borderRadius: BorderRadius.circular(20),
@@ -169,10 +178,7 @@ class _WeeklyScreenState extends State<WeeklyScreen>
               const SizedBox(width: 6),
             ],
             Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 12,
-                vertical: 7,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
               decoration: BoxDecoration(
                 color: AppPalette.cardDark,
                 borderRadius: BorderRadius.circular(20),
@@ -221,6 +227,14 @@ class _WeeklyScreenState extends State<WeeklyScreen>
             ],
           ],
         ),
+        if (widget.studentType != null) ...[
+          const SizedBox(height: 10),
+          StudentTypeStrip(
+            type: widget.studentType!,
+            onEditSetup: widget.onOpenSetup,
+            onAddClass: widget.onAddClass,
+          ),
+        ],
         const SizedBox(height: 16),
 
         // "Daily Goal" Style Horizontal Weekly Selector Bento Card
@@ -402,11 +416,12 @@ class _WeeklyScreenState extends State<WeeklyScreen>
           )
         else
           ...dayClasses.map((session) {
-            final isOngoing = isSelectedToday &&
+            final isOngoing =
+                isSelectedToday &&
                 currentMinutes >= session.startTotalMinutes &&
                 currentMinutes < session.endTotalMinutes;
-            final isDone = isSelectedToday &&
-                currentMinutes >= session.endTotalMinutes;
+            final isDone =
+                isSelectedToday && currentMinutes >= session.endTotalMinutes;
 
             return Padding(
               padding: const EdgeInsets.only(bottom: 12),
@@ -517,18 +532,14 @@ class _DayStatusIcon extends StatelessWidget {
       return SizedBox(
         width: 26,
         height: 26,
-        child: CustomPaint(
-          painter: _MiniRingPainter(active: true),
-        ),
+        child: CustomPaint(painter: _MiniRingPainter(active: true)),
       );
     }
 
     return SizedBox(
       width: 26,
       height: 26,
-      child: CustomPaint(
-        painter: _MiniRingPainter(active: false),
-      ),
+      child: CustomPaint(painter: _MiniRingPainter(active: false)),
     );
   }
 }

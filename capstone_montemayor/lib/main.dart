@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+
 import 'package:device_frame/device_frame.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+
 import 'data/dummy_data.dart';
 import 'models/class_session.dart';
+import 'models/student_type.dart';
+import 'screens/onboarding_screen.dart';
 import 'screens/today_screen.dart';
 import 'screens/weekly_screen.dart';
 import 'services/local_schedule_service.dart';
@@ -13,6 +17,8 @@ import 'services/notification_service.dart';
 import 'services/study_load_ai_service.dart';
 import 'services/study_load_import_service.dart';
 import 'theme/subject_colors.dart';
+import 'widgets/class_session_editor_sheet.dart';
+import 'widgets/study_load_empty_state.dart';
 import 'widgets/study_load_import_sheet.dart';
 
 const String kFirebaseDbHost =
@@ -26,7 +32,8 @@ Future<void> main() async {
   );
 
   // Show the iPhone 15 Pro frame on Web/Desktop, or launch full-screen on mobile
-  final bool usePhoneFrame = kIsWeb ||
+  final bool usePhoneFrame =
+      kIsWeb ||
       defaultTargetPlatform == TargetPlatform.windows ||
       defaultTargetPlatform == TargetPlatform.macOS ||
       defaultTargetPlatform == TargetPlatform.linux;
@@ -120,13 +127,20 @@ class _HomeShellState extends State<HomeShell> {
   bool _isLoading = true;
   bool _isOffline = false;
   bool _isPersonalSchedule = false;
+  bool _showOnboarding = false;
+  StudentType? _studentType;
   String? _error;
+
+  late final StudyLoadImportService _importService;
 
   @override
   void initState() {
     super.initState();
     _ownsClient = widget.httpClient == null;
     _client = widget.httpClient ?? http.Client();
+    _importService = StudyLoadImportService(
+      aiService: StudyLoadAiService(httpClient: widget.httpClient),
+    );
 
     if (widget.initialClasses != null) {
       _classes = List<ClassSession>.from(widget.initialClasses!);
@@ -141,10 +155,23 @@ class _HomeShellState extends State<HomeShell> {
 
   Future<void> _loadInitialSchedule() async {
     final saved = await _storageService.loadSchedule();
+    final studentType = await _storageService.loadStudentType();
+    final setupComplete = await _storageService.isSetupComplete();
     if (!mounted) return;
+
     if (saved != null && saved.isNotEmpty) {
+      // Users who imported a load before setup existed are treated as done and
+      // default to a Regular student type.
+      if (!setupComplete) {
+        await _storageService.markSetupComplete();
+      }
+      if (studentType == null) {
+        await _storageService.saveStudentType(StudentType.regular);
+      }
+      if (!mounted) return;
       setState(() {
         _classes = saved;
+        _studentType = studentType ?? StudentType.regular;
         _isLoading = false;
         _isOffline = false;
         _isPersonalSchedule = true;
@@ -155,17 +182,121 @@ class _HomeShellState extends State<HomeShell> {
       }
       return;
     }
-    await _loadClasses();
+
+    setState(() {
+      _isLoading = false;
+      _studentType = studentType;
+      _showOnboarding = !setupComplete;
+    });
+  }
+
+  Future<void> _applyOnboarding(OnboardingResult result) async {
+    await _storageService.saveStudentType(result.type);
+    await _storageService.markSetupComplete();
+    if (result.classes.isNotEmpty) {
+      await _storageService.saveSchedule(result.classes);
+    }
+    if (!mounted) return;
+
+    setState(() {
+      _studentType = result.type;
+      _classes = List<ClassSession>.from(result.classes);
+      _isPersonalSchedule = result.classes.isNotEmpty;
+      _isOffline = false;
+      _showOnboarding = false;
+      _error = null;
+    });
+
+    if (widget.enableNotifications && result.classes.isNotEmpty) {
+      await NotificationService.instance.scheduleWeeklyClassReminders(
+        result.classes,
+      );
+    }
+
+    _showSyncSnackBar(
+      result.classes.isEmpty
+          ? 'Setup saved.'
+          : 'Saved ${result.classes.length} classes & updated 10-min reminders.',
+    );
+  }
+
+  Future<void> _skipOnboarding(StudentType? type) async {
+    if (type != null) {
+      await _storageService.saveStudentType(type);
+    }
+    await _storageService.markSetupComplete();
+    if (!mounted) return;
+    setState(() {
+      _studentType = type;
+      _showOnboarding = false;
+    });
+  }
+
+  Future<void> _openSetup() async {
+    final result = await Navigator.of(context).push<OnboardingResult>(
+      MaterialPageRoute(
+        builder: (_) => OnboardingScreen(
+          storageService: _storageService,
+          importService: _importService,
+          initialType: _studentType,
+          initialClasses: _classes,
+          isRedo: true,
+          onFinished: (value) => Navigator.of(context).pop(value),
+          onSkipped: (_) => Navigator.of(context).pop(),
+        ),
+      ),
+    );
+    if (result != null) {
+      await _applyOnboarding(result);
+    }
+  }
+
+  Future<void> _openAddClass() async {
+    if (_studentType == null) {
+      _studentType = StudentType.regular;
+      await _storageService.saveStudentType(StudentType.regular);
+    }
+    if (!mounted) return;
+    final id = 'manual_${DateTime.now().millisecondsSinceEpoch}';
+    final created = await ClassSessionEditorSheet.show(context, id: id);
+    if (created == null || !mounted) return;
+
+    final updated = <ClassSession>[..._classes, created];
+
+    await _storageService.saveSchedule(updated);
+    if (!mounted) return;
+    setState(() {
+      _classes = updated;
+      _isPersonalSchedule = true;
+      _isOffline = false;
+    });
+    if (widget.enableNotifications) {
+      await NotificationService.instance.scheduleWeeklyClassReminders(updated);
+    }
+    _showSyncSnackBar('${created.courseCode} added to your schedule.');
+  }
+
+  void _previewSampleSchedule() {
+    setState(() {
+      _classes = List<ClassSession>.from(kDummySchedule);
+      _isPersonalSchedule = false;
+      _isOffline = false;
+    });
+    _showSyncSnackBar('Previewing the sample BSIT schedule — not saved.');
   }
 
   Future<void> _openStudyLoadScanner() async {
     await StudyLoadImportSheet.show(
       context,
       storageService: _storageService,
-      importService: StudyLoadImportService(
-        aiService: StudyLoadAiService(httpClient: widget.httpClient),
-      ),
+      importService: _importService,
       hasPersonalSchedule: _isPersonalSchedule,
+      studentType: _studentType ?? StudentType.regular,
+      onStudentTypeChanged: (type) async {
+        await _storageService.saveStudentType(type);
+        if (!mounted) return;
+        setState(() => _studentType = type);
+      },
       onScheduleImported: (imported) async {
         await _storageService.saveSchedule(imported);
         if (!mounted) return;
@@ -176,8 +307,9 @@ class _HomeShellState extends State<HomeShell> {
           _error = null;
         });
         if (widget.enableNotifications) {
-          await NotificationService.instance
-              .scheduleWeeklyClassReminders(imported);
+          await NotificationService.instance.scheduleWeeklyClassReminders(
+            imported,
+          );
         }
         _showSyncSnackBar(
           'Saved ${imported.length} classes & updated 10-min reminders.',
@@ -186,8 +318,11 @@ class _HomeShellState extends State<HomeShell> {
       onResetToDefault: () async {
         await _storageService.clearSchedule();
         if (!mounted) return;
-        setState(() => _isPersonalSchedule = false);
-        await _loadClasses();
+        setState(() {
+          _classes = <ClassSession>[];
+          _isPersonalSchedule = false;
+          _isOffline = false;
+        });
       },
     );
   }
@@ -249,8 +384,9 @@ class _HomeShellState extends State<HomeShell> {
       });
 
       if (widget.enableNotifications) {
-        await NotificationService.instance
-            .scheduleWeeklyClassReminders(loadedClasses);
+        await NotificationService.instance.scheduleWeeklyClassReminders(
+          loadedClasses,
+        );
       }
 
       if (isRefresh && mounted) {
@@ -274,8 +410,9 @@ class _HomeShellState extends State<HomeShell> {
       });
 
       if (widget.enableNotifications) {
-        await NotificationService.instance
-            .scheduleWeeklyClassReminders(kDummySchedule);
+        await NotificationService.instance.scheduleWeeklyClassReminders(
+          kDummySchedule,
+        );
       }
     }
   }
@@ -290,10 +427,7 @@ class _HomeShellState extends State<HomeShell> {
           loadedClasses.add(ClassSession.fromMap(entry.key, value));
         } else if (value is Map) {
           loadedClasses.add(
-            ClassSession.fromMap(
-              entry.key,
-              Map<String, dynamic>.from(value),
-            ),
+            ClassSession.fromMap(entry.key, Map<String, dynamic>.from(value)),
           );
         }
       }
@@ -342,8 +476,9 @@ class _HomeShellState extends State<HomeShell> {
     });
 
     if (widget.enableNotifications) {
-      await NotificationService.instance
-          .scheduleWeeklyClassReminders(kDummySchedule);
+      await NotificationService.instance.scheduleWeeklyClassReminders(
+        kDummySchedule,
+      );
     }
   }
 
@@ -356,8 +491,9 @@ class _HomeShellState extends State<HomeShell> {
     });
     if (widget.enableNotifications) {
       unawaited(
-        NotificationService.instance
-            .scheduleWeeklyClassReminders(kDummySchedule),
+        NotificationService.instance.scheduleWeeklyClassReminders(
+          kDummySchedule,
+        ),
       );
     }
   }
@@ -365,15 +501,22 @@ class _HomeShellState extends State<HomeShell> {
   void _showSyncSnackBar(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        behavior: SnackBarBehavior.floating,
-      ),
+      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_showOnboarding) {
+      return OnboardingScreen(
+        storageService: _storageService,
+        importService: _importService,
+        initialType: _studentType,
+        onFinished: _applyOnboarding,
+        onSkipped: _skipOnboarding,
+      );
+    }
+
     Widget bodyContent;
 
     if (_isLoading) {
@@ -460,31 +603,42 @@ class _HomeShellState extends State<HomeShell> {
     } else {
       final refreshCallback =
           !_isPersonalSchedule &&
-                  (widget.initialClasses == null || widget.httpClient != null)
-              ? () => _loadClasses(isRefresh: true)
-              : null;
+              (widget.initialClasses == null || widget.httpClient != null)
+          ? () => _loadClasses(isRefresh: true)
+          : null;
 
-      final screens = [
-        TodayScreen(
-          allClasses: _classes,
-          onRefresh: refreshCallback,
-          onOpenScanner: _openStudyLoadScanner,
-          isOffline: _isOffline,
-          isPersonalSchedule: _isPersonalSchedule,
-          enableNotifications: widget.enableNotifications,
-        ),
-        WeeklyScreen(
-          allClasses: _classes,
-          onRefresh: refreshCallback,
-          onOpenScanner: _openStudyLoadScanner,
-          isOffline: _isOffline,
-          isPersonalSchedule: _isPersonalSchedule,
-        ),
-      ];
-      bodyContent = IndexedStack(
-        index: _selectedIndex,
-        children: screens,
-      );
+      if (_classes.isEmpty) {
+        bodyContent = StudyLoadEmptyState(
+          onStartSetup: _openSetup,
+          onAddClass: _openAddClass,
+          onPreviewSample: _previewSampleSchedule,
+        );
+      } else {
+        final screens = [
+          TodayScreen(
+            allClasses: _classes,
+            onRefresh: refreshCallback,
+            onOpenScanner: _openStudyLoadScanner,
+            onOpenSetup: _openSetup,
+            onAddClass: _openAddClass,
+            studentType: _studentType ?? StudentType.regular,
+            isOffline: _isOffline,
+            isPersonalSchedule: _isPersonalSchedule,
+            enableNotifications: widget.enableNotifications,
+          ),
+          WeeklyScreen(
+            allClasses: _classes,
+            onRefresh: refreshCallback,
+            onOpenScanner: _openStudyLoadScanner,
+            onOpenSetup: _openSetup,
+            onAddClass: _openAddClass,
+            studentType: _studentType ?? StudentType.regular,
+            isOffline: _isOffline,
+            isPersonalSchedule: _isPersonalSchedule,
+          ),
+        ];
+        bodyContent = IndexedStack(index: _selectedIndex, children: screens);
+      }
     }
 
     return Scaffold(

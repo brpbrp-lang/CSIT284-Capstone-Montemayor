@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../models/class_session.dart';
+import '../models/student_type.dart';
 import '../services/local_schedule_service.dart';
 import '../services/study_load_ai_service.dart';
 import '../services/study_load_import_service.dart';
@@ -17,6 +18,21 @@ class StudyLoadImportSheet extends StatefulWidget {
   final Future<void> Function(List<ClassSession> classes) onScheduleImported;
   final Future<void> Function()? onResetToDefault;
 
+  /// When true the sheet is rendered inside another screen (first-run setup)
+  /// and does not pop itself after saving.
+  final bool embedded;
+
+  /// Label for the confirm button. Defaults to "Save to My Schedule".
+  final String? saveLabel;
+
+  /// Classes to show in the preview when the sheet opens (used when editing an
+  /// existing timetable).
+  final List<ClassSession>? initialSessions;
+
+  /// Current student type, when the caller wants the selector to appear.
+  final StudentType? studentType;
+  final ValueChanged<StudentType>? onStudentTypeChanged;
+
   const StudyLoadImportSheet({
     super.key,
     required this.storageService,
@@ -24,6 +40,11 @@ class StudyLoadImportSheet extends StatefulWidget {
     required this.hasPersonalSchedule,
     required this.onScheduleImported,
     this.onResetToDefault,
+    this.embedded = false,
+    this.saveLabel,
+    this.initialSessions,
+    this.studentType,
+    this.onStudentTypeChanged,
   });
 
   static Future<void> show(
@@ -31,8 +52,11 @@ class StudyLoadImportSheet extends StatefulWidget {
     required LocalScheduleService storageService,
     required StudyLoadImportService importService,
     required bool hasPersonalSchedule,
-    required Future<void> Function(List<ClassSession> classes) onScheduleImported,
+    required Future<void> Function(List<ClassSession> classes)
+    onScheduleImported,
     Future<void> Function()? onResetToDefault,
+    StudentType? studentType,
+    ValueChanged<StudentType>? onStudentTypeChanged,
   }) {
     return showModalBottomSheet<void>(
       context: context,
@@ -48,6 +72,8 @@ class StudyLoadImportSheet extends StatefulWidget {
         hasPersonalSchedule: hasPersonalSchedule,
         onScheduleImported: onScheduleImported,
         onResetToDefault: onResetToDefault,
+        studentType: studentType,
+        onStudentTypeChanged: onStudentTypeChanged,
       ),
     );
   }
@@ -71,6 +97,7 @@ class _StudyLoadImportSheetState extends State<StudyLoadImportSheet> {
   String? _engine;
   List<ClassSession>? _previewSessions;
   int _manualCounter = 0;
+  late StudentType? _studentType;
 
   bool get _hasKey => _apiKeyController.text.trim().isNotEmpty;
 
@@ -82,6 +109,11 @@ class _StudyLoadImportSheetState extends State<StudyLoadImportSheet> {
   @override
   void initState() {
     super.initState();
+    _studentType = widget.studentType;
+    final initial = widget.initialSessions;
+    if (initial != null && initial.isNotEmpty) {
+      _previewSessions = List<ClassSession>.from(initial);
+    }
     _loadApiKey();
   }
 
@@ -211,7 +243,8 @@ class _StudyLoadImportSheetState extends State<StudyLoadImportSheet> {
   }
 
   Future<void> _addClassManually() async {
-    final id = 'manual_${DateTime.now().millisecondsSinceEpoch}_${_manualCounter++}';
+    final id =
+        'manual_${DateTime.now().millisecondsSinceEpoch}_${_manualCounter++}';
     final created = await ClassSessionEditorSheet.show(context, id: id);
     if (created == null || !mounted) return;
     setState(() {
@@ -224,7 +257,7 @@ class _StudyLoadImportSheetState extends State<StudyLoadImportSheet> {
     final sessions = _previewSessions;
     if (sessions == null || sessions.isEmpty) return;
     await widget.onScheduleImported(sessions);
-    if (!mounted) return;
+    if (!mounted || widget.embedded) return;
     Navigator.of(context).pop();
   }
 
@@ -243,6 +276,10 @@ class _StudyLoadImportSheetState extends State<StudyLoadImportSheet> {
             children: [
               _buildHeader(),
               const SizedBox(height: 14),
+              if (widget.onStudentTypeChanged != null) ...[
+                _buildStudentTypeRow(),
+                const SizedBox(height: 12),
+              ],
               if (_showKeyInput) ...[
                 _buildApiKeyCard(),
                 const SizedBox(height: 12),
@@ -328,6 +365,98 @@ class _StudyLoadImportSheetState extends State<StudyLoadImportSheet> {
     );
   }
 
+  Widget _buildStudentTypeRow() {
+    final current = _studentType;
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+      decoration: BoxDecoration(
+        color: AppPalette.cardDark,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppPalette.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.badge_outlined,
+                size: 16,
+                color: AppPalette.inkMuted,
+              ),
+              const SizedBox(width: 6),
+              const Text(
+                'Student type',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: AppPalette.inkMuted,
+                ),
+              ),
+              const Spacer(),
+              if (current != null)
+                Flexible(
+                  child: Text(
+                    current.tagline,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                      color: current.color,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              for (final type in StudentType.values) ...[
+                Expanded(
+                  child: GestureDetector(
+                    onTap: () {
+                      setState(() => _studentType = type);
+                      widget.onStudentTypeChanged?.call(type);
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      alignment: Alignment.center,
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      decoration: BoxDecoration(
+                        color: current == type
+                            ? type.color.withValues(alpha: 0.16)
+                            : AppPalette.cardElevated,
+                        borderRadius: BorderRadius.circular(11),
+                        border: Border.all(
+                          color: current == type
+                              ? type.color
+                              : AppPalette.borderSubtle,
+                        ),
+                      ),
+                      child: Text(
+                        type.label,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: current == type
+                              ? type.color
+                              : AppPalette.inkWhite,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (type != StudentType.values.last) const SizedBox(width: 8),
+              ],
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildApiKeyCard() {
     return Container(
       padding: const EdgeInsets.all(14),
@@ -358,10 +487,7 @@ class _StudyLoadImportSheetState extends State<StudyLoadImportSheet> {
           TextField(
             controller: _apiKeyController,
             obscureText: true,
-            style: const TextStyle(
-              color: AppPalette.inkWhite,
-              fontSize: 13.5,
-            ),
+            style: const TextStyle(color: AppPalette.inkWhite, fontSize: 13.5),
             onChanged: (_) => setState(() {}),
             decoration: InputDecoration(
               hintText: 'AIza...',
@@ -417,7 +543,9 @@ class _StudyLoadImportSheetState extends State<StudyLoadImportSheet> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  _useAi && _hasKey ? 'Gemini AI (online)' : 'On-device (offline)',
+                  _useAi && _hasKey
+                      ? 'Gemini AI (online)'
+                      : 'On-device (offline)',
                   style: const TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w700,
@@ -425,9 +553,7 @@ class _StudyLoadImportSheetState extends State<StudyLoadImportSheet> {
                   ),
                 ),
                 Text(
-                  _hasKey
-                      ? 'Turn off to read photos without internet.'
-                      : 'Add a Gemini key to enable AI. Everything else works offline.',
+                  _hasKey ? 'Turn off to read photos without internet.' : 'Add a Gemini key to enable AI. Everything else works offline.',
                   style: const TextStyle(
                     fontSize: 11,
                     color: AppPalette.inkMuted,
@@ -591,7 +717,7 @@ class _StudyLoadImportSheetState extends State<StudyLoadImportSheet> {
               Navigator.of(context).pop();
             },
             icon: const Icon(Icons.restore_rounded, size: 17),
-            label: const Text('Reset to Default Section Schedule'),
+            label: const Text('Clear my study load'),
             style: TextButton.styleFrom(foregroundColor: AppPalette.inkMuted),
           ),
         ),
@@ -749,7 +875,7 @@ class _StudyLoadImportSheetState extends State<StudyLoadImportSheet> {
             child: FilledButton.icon(
               onPressed: _confirmSave,
               icon: const Icon(Icons.check_rounded, size: 18),
-              label: const Text('Save to My Schedule'),
+              label: Text(widget.saveLabel ?? 'Save to My Schedule'),
               style: FilledButton.styleFrom(
                 backgroundColor: AppPalette.electricBlue,
                 foregroundColor: Colors.white,

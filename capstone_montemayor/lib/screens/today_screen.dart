@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+
 import '../data/dummy_data.dart';
 import '../models/class_session.dart';
+import '../models/student_type.dart';
 import '../services/notification_service.dart';
 import '../theme/subject_colors.dart';
 import '../widgets/class_card.dart';
 import '../widgets/class_details_sheet.dart';
+import '../widgets/student_type_strip.dart';
 
 enum _TodayFilter { all, ongoing, upcoming, done }
 
@@ -16,6 +20,9 @@ class TodayScreen extends StatefulWidget {
   final DateTime Function()? nowProvider;
   final Future<void> Function()? onRefresh;
   final VoidCallback? onOpenScanner;
+  final VoidCallback? onOpenSetup;
+  final VoidCallback? onAddClass;
+  final StudentType? studentType;
   final bool isOffline;
   final bool isPersonalSchedule;
   final bool enableNotifications;
@@ -26,6 +33,9 @@ class TodayScreen extends StatefulWidget {
     this.nowProvider,
     this.onRefresh,
     this.onOpenScanner,
+    this.onOpenSetup,
+    this.onAddClass,
+    this.studentType,
     this.isOffline = false,
     this.isPersonalSchedule = false,
     this.enableNotifications = true,
@@ -45,12 +55,9 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _refreshTimer = Timer.periodic(
-      const Duration(seconds: 30),
-      (_) {
-        if (mounted) setState(() {});
-      },
-    );
+    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
@@ -98,8 +105,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
 
         final String notifStatusText;
         if (!widget.enableNotifications || !permStatus.supported) {
-          notifStatusText =
-              'Local push reminders run on Android & iOS builds (10 min before class).';
+          notifStatusText = 'Local push reminders run on Android & iOS builds (10 min before class).';
         } else if (!permStatus.notificationsEnabled) {
           notifStatusText =
               'Notification permission is disabled in device settings.';
@@ -107,8 +113,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
           notifStatusText =
               'Active with exact alarm timing (10 min before each class).';
         } else {
-          notifStatusText =
-              'Active (standard battery-optimized timing). Enable exact alarms for precise alerts.';
+          notifStatusText = 'Active (standard battery-optimized timing). Enable exact alarms for precise alerts.';
         }
 
         return SafeArea(
@@ -222,10 +227,14 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     final dateSubtitle = DateFormat('MMM d, y').format(now);
     final currentMinutes = now.hour * 60 + now.minute;
 
-    final todaysClasses = widget.allClasses
-        .where((c) => c.dayOfWeek.trim().toLowerCase() == todayName.toLowerCase())
-        .toList()
-      ..sort((a, b) => a.startTotalMinutes.compareTo(b.startTotalMinutes));
+    final todaysClasses =
+        widget.allClasses
+            .where(
+              (c) =>
+                  c.dayOfWeek.trim().toLowerCase() == todayName.toLowerCase(),
+            )
+            .toList()
+          ..sort((a, b) => a.startTotalMinutes.compareTo(b.startTotalMinutes));
 
     int doneCount = 0;
     int totalMins = 0;
@@ -249,11 +258,13 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
       }
     }
 
-    final advisoryClasses =
-        todaysClasses.where((c) => c.hasStatusNote).toList();
+    final advisoryClasses = todaysClasses
+        .where((c) => c.hasStatusNote)
+        .toList();
 
     final filteredClasses = todaysClasses.where((session) {
-      final isOngoing = currentMinutes >= session.startTotalMinutes &&
+      final isOngoing =
+          currentMinutes >= session.startTotalMinutes &&
           currentMinutes < session.endTotalMinutes;
       final isDone = currentMinutes >= session.endTotalMinutes;
       final isUpcoming = !isOngoing && !isDone;
@@ -304,7 +315,9 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
                     const SizedBox(width: 5),
                     Flexible(
                       child: Text(
-                        widget.isPersonalSchedule ? 'My Schedule' : kSectionName,
+                        widget.isPersonalSchedule
+                            ? 'My Schedule'
+                            : kSectionName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
@@ -404,6 +417,14 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
             ),
           ],
         ),
+        if (widget.studentType != null) ...[
+          const SizedBox(height: 10),
+          StudentTypeStrip(
+            type: widget.studentType!,
+            onEditSetup: widget.onOpenSetup,
+            onAddClass: widget.onAddClass,
+          ),
+        ],
         const SizedBox(height: 16),
 
         // 2-Column Bento Widget Row (Yellow Focus Widget + Dark Concentric Goal Widget)
@@ -592,7 +613,8 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
           )
         else
           ...filteredClasses.map((session) {
-            final isOngoing = currentMinutes >= session.startTotalMinutes &&
+            final isOngoing =
+                currentMinutes >= session.startTotalMinutes &&
                 currentMinutes < session.endTotalMinutes;
             final isDone = currentMinutes >= session.endTotalMinutes;
 
@@ -763,10 +785,11 @@ class _FocusBentoCard extends StatelessWidget {
     }
 
     final s = session!;
-    final diffMinutes = (isOngoing
-            ? s.endTotalMinutes - currentMinutes
-            : s.startTotalMinutes - currentMinutes)
-        .clamp(0, 1440);
+    final diffMinutes =
+        (isOngoing
+                ? s.endTotalMinutes - currentMinutes
+                : s.startTotalMinutes - currentMinutes)
+            .clamp(0, 1440);
 
     final String bigMetric;
     if (diffMinutes >= 60) {
@@ -777,19 +800,17 @@ class _FocusBentoCard extends StatelessWidget {
       bigMetric = '$diffMinutes min';
     }
 
-    final statusLabel =
-        isOngoing ? 'Remaining · ${s.courseCode}' : 'Starts in · ${s.courseCode}';
+    final statusLabel = isOngoing
+        ? 'Remaining · ${s.courseCode}'
+        : 'Starts in · ${s.courseCode}';
     final roomLabel = isOngoing ? 'Live now · ${s.room}' : 'Room ${s.room}';
 
     return Material(
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(26),
-        onTap: () => ClassDetailsSheet.show(
-          context,
-          s,
-          nowProvider: nowProvider,
-        ),
+        onTap: () =>
+            ClassDetailsSheet.show(context, s, nowProvider: nowProvider),
         child: Container(
           constraints: const BoxConstraints(minHeight: 164),
           padding: const EdgeInsets.all(16),
@@ -872,10 +893,12 @@ class _DailyProgressBentoCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final classProgress =
-        totalCount > 0 ? (doneCount / totalCount).clamp(0.0, 1.0) : 0.0;
-    final timeProgress =
-        totalMinutes > 0 ? (doneMinutes / totalMinutes).clamp(0.0, 1.0) : 0.0;
+    final classProgress = totalCount > 0
+        ? (doneCount / totalCount).clamp(0.0, 1.0)
+        : 0.0;
+    final timeProgress = totalMinutes > 0
+        ? (doneMinutes / totalMinutes).clamp(0.0, 1.0)
+        : 0.0;
 
     final hoursText = totalMinutes > 0
         ? '${(doneMinutes / 60).toStringAsFixed(1)}/${(totalMinutes / 60).toStringAsFixed(1)}h'
@@ -1130,10 +1153,7 @@ class _EmptyBentoCard extends StatelessWidget {
           Text(
             subtitle,
             textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 13,
-              color: AppPalette.inkMuted,
-            ),
+            style: const TextStyle(fontSize: 13, color: AppPalette.inkMuted),
           ),
         ],
       ),
