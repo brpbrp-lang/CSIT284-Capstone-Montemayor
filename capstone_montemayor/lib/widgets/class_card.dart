@@ -8,6 +8,7 @@ class ClassCard extends StatelessWidget {
   final bool isOngoing;
   final bool isDone;
   final bool compact;
+  final DateTime Function()? nowProvider;
 
   const ClassCard({
     super.key,
@@ -15,20 +16,8 @@ class ClassCard extends StatelessWidget {
     this.isOngoing = false,
     this.isDone = false,
     this.compact = false,
+    this.nowProvider,
   });
-
-  int get _durationMinutes =>
-      (session.endTotalMinutes - session.startTotalMinutes).clamp(0, 600);
-
-  String get _durationLabel {
-    final mins = _durationMinutes;
-    if (mins >= 60) {
-      final h = mins ~/ 60;
-      final m = mins % 60;
-      return m == 0 ? '${h}h' : '${h}h ${m}m';
-    }
-    return '$mins min';
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -38,8 +27,7 @@ class ClassCard extends StatelessWidget {
     );
 
     final accentColor = isDone ? AppPalette.inkMuted : subjectTheme.primary;
-    final titleColor =
-        isDone ? AppPalette.inkMuted : AppPalette.inkWhite;
+    final titleColor = isDone ? AppPalette.inkMuted : AppPalette.inkWhite;
 
     if (compact) {
       return _buildCompactCard(context, subjectTheme, accentColor, titleColor);
@@ -49,7 +37,11 @@ class ClassCard extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(24),
-        onTap: () => ClassDetailsSheet.show(context, session),
+        onTap: () => ClassDetailsSheet.show(
+          context,
+          session,
+          nowProvider: nowProvider,
+        ),
         child: Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
@@ -145,7 +137,7 @@ class ClassCard extends StatelessWidget {
                             const SizedBox(width: 5),
                             Flexible(
                               child: Text(
-                                '${session.formattedTime} · $_durationLabel',
+                                '${session.formattedTime} · ${session.formattedDuration}',
                                 style: const TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w500,
@@ -196,8 +188,7 @@ class ClassCard extends StatelessWidget {
                   ),
                 ],
               ),
-              if (session.statusNote != null &&
-                  session.statusNote!.trim().isNotEmpty) ...[
+              if (session.hasStatusNote) ...[
                 const SizedBox(height: 10),
                 Container(
                   padding: const EdgeInsets.symmetric(
@@ -218,7 +209,7 @@ class ClassCard extends StatelessWidget {
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          session.statusNote!,
+                          session.statusNote!.trim(),
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w500,
@@ -247,7 +238,11 @@ class ClassCard extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
-        onTap: () => ClassDetailsSheet.show(context, session),
+        onTap: () => ClassDetailsSheet.show(
+          context,
+          session,
+          nowProvider: nowProvider,
+        ),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
           decoration: BoxDecoration(
@@ -256,7 +251,9 @@ class ClassCard extends StatelessWidget {
             border: Border.all(
               color: isOngoing
                   ? AppPalette.electricBlue
-                  : AppPalette.borderSubtle,
+                  : session.hasStatusNote
+                      ? AppPalette.flameOrange.withValues(alpha: 0.45)
+                      : AppPalette.borderSubtle,
               width: isOngoing ? 1.6 : 1,
             ),
           ),
@@ -302,6 +299,31 @@ class ClassCard extends StatelessWidget {
                         color: AppPalette.inkMuted,
                       ),
                     ),
+                    if (session.hasStatusNote) ...[
+                      const SizedBox(height: 4),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.campaign_rounded,
+                            size: 12,
+                            color: AppPalette.flameOrange,
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              session.statusNote!.trim(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: AppPalette.flameOrange,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),

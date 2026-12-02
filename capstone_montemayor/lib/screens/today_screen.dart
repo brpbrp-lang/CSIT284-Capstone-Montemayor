@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../data/dummy_data.dart';
 import '../models/class_session.dart';
+import '../services/notification_service.dart';
 import '../theme/subject_colors.dart';
 import '../widgets/class_card.dart';
 import '../widgets/class_details_sheet.dart';
@@ -13,11 +14,17 @@ enum _TodayFilter { all, ongoing, upcoming, done }
 class TodayScreen extends StatefulWidget {
   final List<ClassSession> allClasses;
   final DateTime Function()? nowProvider;
+  final Future<void> Function()? onRefresh;
+  final bool isOffline;
+  final bool enableNotifications;
 
   const TodayScreen({
     super.key,
     required this.allClasses,
     this.nowProvider,
+    this.onRefresh,
+    this.isOffline = false,
+    this.enableNotifications = true,
   });
 
   @override
@@ -57,6 +64,153 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  Future<void> _showRemindersSheet(DateTime now) async {
+    final nextReminder = NotificationService.getNextUpcomingReminder(
+      widget.allClasses,
+      now: now,
+    );
+    final permStatus = widget.enableNotifications
+        ? await NotificationService.instance.getPermissionStatus()
+        : const NotificationPermissionStatus(
+            supported: false,
+            notificationsEnabled: false,
+            exactAlarmsEnabled: false,
+          );
+
+    if (!mounted) return;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: AppPalette.bgDark,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+      ),
+      builder: (sheetContext) {
+        final nextText = nextReminder == null
+            ? 'No upcoming classes found in schedule.'
+            : '${nextReminder.session.courseCode} · ${DateFormat('EEE, h:mm a').format(nextReminder.reminderTime)} (10 min before)';
+
+        final String notifStatusText;
+        if (!widget.enableNotifications || !permStatus.supported) {
+          notifStatusText =
+              'Local push reminders run on Android & iOS builds (10 min before class).';
+        } else if (!permStatus.notificationsEnabled) {
+          notifStatusText =
+              'Notification permission is disabled in device settings.';
+        } else if (permStatus.exactAlarmsEnabled) {
+          notifStatusText =
+              'Active with exact alarm timing (10 min before each class).';
+        } else {
+          notifStatusText =
+              'Active (standard battery-optimized timing). Enable exact alarms for precise alerts.';
+        }
+
+        return SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Reminders & Sync',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: AppPalette.inkWhite,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _SheetInfoCard(
+                  icon: Icons.notifications_active_outlined,
+                  iconColor: AppPalette.electricBlue,
+                  title: 'Next 10-Minute Alert',
+                  subtitle: nextText,
+                ),
+                const SizedBox(height: 10),
+                _SheetInfoCard(
+                  icon: permStatus.notificationsEnabled
+                      ? Icons.verified_outlined
+                      : Icons.info_outline_rounded,
+                  iconColor: permStatus.notificationsEnabled
+                      ? AppPalette.emeraldGreen
+                      : AppPalette.vibrantYellow,
+                  title: 'Notification Status',
+                  subtitle: notifStatusText,
+                ),
+                const SizedBox(height: 10),
+                _SheetInfoCard(
+                  icon: widget.isOffline
+                      ? Icons.cloud_off_rounded
+                      : Icons.cloud_done_rounded,
+                  iconColor: widget.isOffline
+                      ? AppPalette.flameOrange
+                      : AppPalette.emeraldGreen,
+                  title: 'Schedule Source',
+                  subtitle: widget.isOffline
+                      ? 'Showing built-in offline schedule for $kSectionName.'
+                      : 'Synced with Firebase Realtime Database ($kSectionName).',
+                ),
+                if (widget.enableNotifications &&
+                    permStatus.supported &&
+                    !permStatus.exactAlarmsEnabled) ...[
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        await NotificationService.instance
+                            .requestExactAlarmsPermission();
+                        if (sheetContext.mounted) {
+                          Navigator.of(sheetContext).pop();
+                        }
+                      },
+                      icon: const Icon(Icons.alarm_add_rounded, size: 18),
+                      label: const Text('Allow Exact Class Alarms'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppPalette.inkWhite,
+                        side: const BorderSide(color: AppPalette.borderSubtle),
+                        backgroundColor: AppPalette.cardDark,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+                if (widget.onRefresh != null) ...[
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: () async {
+                        Navigator.of(sheetContext).pop();
+                        await widget.onRefresh!();
+                      },
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text('Refresh Schedule from Cloud'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppPalette.electricBlue,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 13),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final now = (widget.nowProvider ?? DateTime.now)();
@@ -76,7 +230,7 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
     bool focusIsOngoing = false;
 
     for (final c in todaysClasses) {
-      final dur = (c.endTotalMinutes - c.startTotalMinutes).clamp(0, 600);
+      final dur = c.durationMinutes;
       totalMins += dur;
 
       if (currentMinutes >= c.endTotalMinutes) {
@@ -90,6 +244,9 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
         focusSession ??= c;
       }
     }
+
+    final advisoryClasses =
+        todaysClasses.where((c) => c.hasStatusNote).toList();
 
     final filteredClasses = todaysClasses.where((session) {
       final isOngoing = currentMinutes >= session.startTotalMinutes &&
@@ -113,240 +270,387 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
           session.room.toLowerCase().contains(q);
     }).toList();
 
-    return Container(
-      color: AppPalette.bgDark,
-      child: SafeArea(
-        bottom: false,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(18, 12, 18, 110),
+    final listView = ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 110),
+      children: [
+        // Header: Section badge + Today date + Reminder bell
+        Row(
           children: [
-            // Header: Section badge + Today date + Reminder bell
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppPalette.cardDark,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: AppPalette.borderSubtle),
-                  ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.school_rounded,
-                        size: 16,
-                        color: AppPalette.electricBlue,
-                      ),
-                      SizedBox(width: 6),
-                      Text(
-                        kSectionName,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: AppPalette.inkWhite,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    '$todayName · $dateSubtitle',
-                    textAlign: TextAlign.right,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: AppPalette.inkMuted,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                InkWell(
-                  borderRadius: BorderRadius.circular(20),
-                  onTap: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Automated reminders active 10 minutes before each class.',
-                        ),
-                        behavior: SnackBarBehavior.floating,
-                      ),
-                    );
-                  },
-                  child: Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      color: AppPalette.cardDark,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: AppPalette.borderSubtle),
-                    ),
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        const Icon(
-                          Icons.notifications_none_rounded,
-                          size: 20,
-                          color: AppPalette.inkWhite,
-                        ),
-                        Positioned(
-                          top: 8,
-                          right: 9,
-                          child: Container(
-                            width: 7,
-                            height: 7,
-                            decoration: const BoxDecoration(
-                              color: AppPalette.flameOrange,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-
-            // 2-Column Bento Widget Row (Yellow Focus Widget + Dark Concentric Goal Widget)
-            Row(
-              children: [
-                Expanded(
-                  child: _FocusBentoCard(
-                    session: focusSession,
-                    isOngoing: focusIsOngoing,
-                    currentMinutes: currentMinutes,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _DailyProgressBentoCard(
-                    doneCount: doneCount,
-                    totalCount: todaysClasses.length,
-                    doneMinutes: doneMins,
-                    totalMinutes: totalMins,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-
-            // Dark Search Bar
             Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 7,
+              ),
               decoration: BoxDecoration(
                 color: AppPalette.cardDark,
                 borderRadius: BorderRadius.circular(20),
                 border: Border.all(color: AppPalette.borderSubtle),
               ),
-              child: TextField(
-                controller: _searchController,
-                style: const TextStyle(color: AppPalette.inkWhite, fontSize: 14),
-                onChanged: (value) => setState(() => _query = value.trim()),
-                decoration: InputDecoration(
-                  hintText: 'Search courses or rooms...',
-                  hintStyle: const TextStyle(
-                    fontSize: 13.5,
-                    color: AppPalette.inkMuted,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.school_rounded,
+                    size: 16,
+                    color: AppPalette.electricBlue,
                   ),
-                  prefixIcon: const Icon(
-                    Icons.search_rounded,
-                    color: AppPalette.inkMuted,
+                  const SizedBox(width: 6),
+                  const Text(
+                    kSectionName,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: AppPalette.inkWhite,
+                    ),
                   ),
-                  suffixIcon: _query.isNotEmpty
-                      ? IconButton(
-                          icon: const Icon(
-                            Icons.close_rounded,
-                            size: 18,
-                            color: AppPalette.inkMuted,
+                  if (widget.isOffline) ...[
+                    const SizedBox(width: 6),
+                    const Icon(
+                      Icons.cloud_off_rounded,
+                      size: 13,
+                      color: AppPalette.flameOrange,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '$todayName · $dateSubtitle',
+                textAlign: TextAlign.right,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppPalette.inkMuted,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            InkWell(
+              borderRadius: BorderRadius.circular(20),
+              onTap: () => _showRemindersSheet(now),
+              child: Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: AppPalette.cardDark,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: AppPalette.borderSubtle),
+                ),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    const Icon(
+                      Icons.notifications_none_rounded,
+                      size: 20,
+                      color: AppPalette.inkWhite,
+                    ),
+                    Positioned(
+                      top: 8,
+                      right: 9,
+                      child: Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: widget.isOffline
+                              ? AppPalette.vibrantYellow
+                              : AppPalette.flameOrange,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+
+        // 2-Column Bento Widget Row (Yellow Focus Widget + Dark Concentric Goal Widget)
+        LayoutBuilder(
+          builder: (context, rowConstraints) {
+            final cardWidth = (rowConstraints.maxWidth - 12) / 2;
+            final isCompactCard = cardWidth < 146;
+
+            return IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: _FocusBentoCard(
+                      session: focusSession,
+                      isOngoing: focusIsOngoing,
+                      hasAnyClassToday: todaysClasses.isNotEmpty,
+                      currentMinutes: currentMinutes,
+                      nowProvider: widget.nowProvider,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _DailyProgressBentoCard(
+                      doneCount: doneCount,
+                      totalCount: todaysClasses.length,
+                      doneMinutes: doneMins,
+                      totalMinutes: totalMins,
+                      isCompact: isCompactCard,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 16),
+
+        if (advisoryClasses.isNotEmpty) ...[
+          for (final adv in advisoryClasses) ...[
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                borderRadius: BorderRadius.circular(18),
+                onTap: () => ClassDetailsSheet.show(
+                  context,
+                  adv,
+                  nowProvider: widget.nowProvider,
+                ),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 11,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppPalette.flameOrange.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: AppPalette.flameOrange.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.campaign_rounded,
+                        size: 18,
+                        color: AppPalette.flameOrange,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '${adv.courseCode}: ${adv.statusNote!.trim()}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: AppPalette.inkWhite,
                           ),
-                          onPressed: () {
-                            _searchController.clear();
-                            setState(() => _query = '');
-                          },
-                        )
-                      : null,
-                  border: InputBorder.none,
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 13,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                        color: AppPalette.inkMuted,
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
+          ],
+        ],
 
-            // Filter Chips
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  _FilterPill(
-                    label: 'All',
-                    selected: _filter == _TodayFilter.all,
-                    onTap: () => setState(() => _filter = _TodayFilter.all),
-                  ),
-                  const SizedBox(width: 8),
-                  _FilterPill(
-                    label: 'Ongoing',
-                    selected: _filter == _TodayFilter.ongoing,
-                    onTap: () => setState(() => _filter = _TodayFilter.ongoing),
-                  ),
-                  const SizedBox(width: 8),
-                  _FilterPill(
-                    label: 'Upcoming',
-                    selected: _filter == _TodayFilter.upcoming,
-                    onTap: () =>
-                        setState(() => _filter = _TodayFilter.upcoming),
-                  ),
-                  const SizedBox(width: 8),
-                  _FilterPill(
-                    label: 'Done',
-                    selected: _filter == _TodayFilter.done,
-                    onTap: () => setState(() => _filter = _TodayFilter.done),
-                  ),
-                ],
+        // Dark Search Bar
+        Container(
+          decoration: BoxDecoration(
+            color: AppPalette.cardDark,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: AppPalette.borderSubtle),
+          ),
+          child: TextField(
+            controller: _searchController,
+            style: const TextStyle(color: AppPalette.inkWhite, fontSize: 14),
+            onChanged: (value) => setState(() => _query = value.trim()),
+            decoration: InputDecoration(
+              hintText: 'Search courses or rooms...',
+              hintStyle: const TextStyle(
+                fontSize: 13.5,
+                color: AppPalette.inkMuted,
+              ),
+              prefixIcon: const Icon(
+                Icons.search_rounded,
+                color: AppPalette.inkMuted,
+              ),
+              suffixIcon: _query.isNotEmpty
+                  ? IconButton(
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        size: 18,
+                        color: AppPalette.inkMuted,
+                      ),
+                      onPressed: () {
+                        _searchController.clear();
+                        setState(() => _query = '');
+                      },
+                    )
+                  : null,
+              border: InputBorder.none,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 13,
               ),
             ),
-            const SizedBox(height: 14),
-
-            // Class Cards
-            if (todaysClasses.isEmpty)
-              _EmptyBentoCard(
-                icon: Icons.bedtime_rounded,
-                title: 'No classes today',
-                subtitle: 'Check the Schedule tab for the rest of the week.',
-              )
-            else if (filteredClasses.isEmpty)
-              _EmptyBentoCard(
-                icon: Icons.search_off_rounded,
-                title: 'No matching classes',
-                subtitle: 'Try clearing your search or switching filters.',
-              )
-            else
-              ...filteredClasses.map((session) {
-                final isOngoing = currentMinutes >= session.startTotalMinutes &&
-                    currentMinutes < session.endTotalMinutes;
-                final isDone = currentMinutes >= session.endTotalMinutes;
-
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: ClassCard(
-                    session: session,
-                    isOngoing: isOngoing,
-                    isDone: isDone,
-                  ),
-                );
-              }),
-          ],
+          ),
         ),
+        const SizedBox(height: 16),
+
+        // Filter Chips
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              _FilterPill(
+                label: 'All',
+                selected: _filter == _TodayFilter.all,
+                onTap: () => setState(() => _filter = _TodayFilter.all),
+              ),
+              const SizedBox(width: 8),
+              _FilterPill(
+                label: 'Ongoing',
+                selected: _filter == _TodayFilter.ongoing,
+                onTap: () => setState(() => _filter = _TodayFilter.ongoing),
+              ),
+              const SizedBox(width: 8),
+              _FilterPill(
+                label: 'Upcoming',
+                selected: _filter == _TodayFilter.upcoming,
+                onTap: () => setState(() => _filter = _TodayFilter.upcoming),
+              ),
+              const SizedBox(width: 8),
+              _FilterPill(
+                label: 'Done',
+                selected: _filter == _TodayFilter.done,
+                onTap: () => setState(() => _filter = _TodayFilter.done),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // Class Cards
+        if (todaysClasses.isEmpty)
+          const _EmptyBentoCard(
+            icon: Icons.bedtime_rounded,
+            title: 'No classes today',
+            subtitle: 'Check the Schedule tab for the rest of the week.',
+          )
+        else if (filteredClasses.isEmpty)
+          const _EmptyBentoCard(
+            icon: Icons.search_off_rounded,
+            title: 'No matching classes',
+            subtitle: 'Try clearing your search or switching filters.',
+          )
+        else
+          ...filteredClasses.map((session) {
+            final isOngoing = currentMinutes >= session.startTotalMinutes &&
+                currentMinutes < session.endTotalMinutes;
+            final isDone = currentMinutes >= session.endTotalMinutes;
+
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: ClassCard(
+                session: session,
+                isOngoing: isOngoing,
+                isDone: isDone,
+                nowProvider: widget.nowProvider,
+              ),
+            );
+          }),
+      ],
+    );
+
+    return Container(
+      color: AppPalette.bgDark,
+      child: SafeArea(
+        bottom: false,
+        child: widget.onRefresh != null
+            ? RefreshIndicator(
+                onRefresh: widget.onRefresh!,
+                color: AppPalette.electricBlue,
+                backgroundColor: AppPalette.cardDark,
+                child: listView,
+              )
+            : listView,
+      ),
+    );
+  }
+}
+
+class _SheetInfoCard extends StatelessWidget {
+  final IconData icon;
+  final Color iconColor;
+  final String title;
+  final String subtitle;
+
+  const _SheetInfoCard({
+    required this.icon,
+    required this.iconColor,
+    required this.title,
+    required this.subtitle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: AppPalette.cardDark,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppPalette.borderSubtle),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: iconColor.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Icon(icon, size: 18, color: iconColor),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: AppPalette.inkMuted,
+                  ),
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  subtitle,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: AppPalette.inkWhite,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -355,53 +659,67 @@ class _TodayScreenState extends State<TodayScreen> with WidgetsBindingObserver {
 class _FocusBentoCard extends StatelessWidget {
   final ClassSession? session;
   final bool isOngoing;
+  final bool hasAnyClassToday;
   final int currentMinutes;
+  final DateTime Function()? nowProvider;
 
   const _FocusBentoCard({
     required this.session,
     required this.isOngoing,
+    required this.hasAnyClassToday,
     required this.currentMinutes,
+    this.nowProvider,
   });
 
   @override
   Widget build(BuildContext context) {
     if (session == null) {
       return Container(
-        height: 164,
+        constraints: const BoxConstraints(minHeight: 164),
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
           color: AppPalette.cardDark,
           borderRadius: BorderRadius.circular(26),
           border: Border.all(color: AppPalette.borderSubtle),
         ),
-        child: const Column(
+        child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'Done',
-              style: TextStyle(
-                fontSize: 30,
-                fontWeight: FontWeight.w900,
-                color: AppPalette.emeraldGreen,
-                height: 1.0,
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                hasAnyClassToday ? 'Done' : 'Free',
+                style: TextStyle(
+                  fontSize: 30,
+                  fontWeight: FontWeight.w900,
+                  color: hasAnyClassToday
+                      ? AppPalette.emeraldGreen
+                      : AppPalette.electricBlue,
+                  height: 1.0,
+                ),
               ),
             ),
-            SizedBox(height: 4),
+            const SizedBox(height: 6),
             Text(
-              'All classes clear',
-              style: TextStyle(
+              hasAnyClassToday ? 'All classes clear' : 'No classes today',
+              style: const TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
                 color: AppPalette.inkMuted,
               ),
             ),
-            Spacer(),
+            const Spacer(),
             Align(
               alignment: Alignment.bottomRight,
               child: Icon(
-                Icons.check_circle_rounded,
+                hasAnyClassToday
+                    ? Icons.check_circle_rounded
+                    : Icons.weekend_rounded,
                 size: 40,
-                color: AppPalette.emeraldGreen,
+                color: hasAnyClassToday
+                    ? AppPalette.emeraldGreen
+                    : AppPalette.electricBlue,
               ),
             ),
           ],
@@ -432,65 +750,65 @@ class _FocusBentoCard extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(26),
-        onTap: () => ClassDetailsSheet.show(context, s),
+        onTap: () => ClassDetailsSheet.show(
+          context,
+          s,
+          nowProvider: nowProvider,
+        ),
         child: Container(
-          height: 164,
+          constraints: const BoxConstraints(minHeight: 164),
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: AppPalette.vibrantYellow,
             borderRadius: BorderRadius.circular(26),
           ),
-          child: Stack(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      bigMetric,
-                      style: const TextStyle(
-                        fontSize: 32,
-                        fontWeight: FontWeight.w900,
-                        color: AppPalette.inkDark,
-                        height: 1.05,
-                        letterSpacing: -0.8,
-                      ),
-                    ),
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  bigMetric,
+                  style: const TextStyle(
+                    fontSize: 32,
+                    fontWeight: FontWeight.w900,
+                    color: AppPalette.inkDark,
+                    height: 1.05,
+                    letterSpacing: -0.8,
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    statusLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w800,
-                      color: AppPalette.inkDark,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    roomLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: AppPalette.inkDark.withValues(alpha: 0.78),
-                    ),
-                  ),
-                ],
+                ),
               ),
-              Positioned(
-                right: 0,
-                bottom: 0,
+              const SizedBox(height: 6),
+              Text(
+                statusLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w800,
+                  color: AppPalette.inkDark,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                roomLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: AppPalette.inkDark.withValues(alpha: 0.78),
+                ),
+              ),
+              const Spacer(),
+              Align(
+                alignment: Alignment.bottomRight,
                 child: Icon(
                   isOngoing
                       ? Icons.local_fire_department_rounded
                       : Icons.alarm_on_rounded,
-                  size: 46,
+                  size: 40,
                   color: AppPalette.flameOrange,
                 ),
               ),
@@ -507,12 +825,14 @@ class _DailyProgressBentoCard extends StatelessWidget {
   final int totalCount;
   final int doneMinutes;
   final int totalMinutes;
+  final bool isCompact;
 
   const _DailyProgressBentoCard({
     required this.doneCount,
     required this.totalCount,
     required this.doneMinutes,
     required this.totalMinutes,
+    this.isCompact = false,
   });
 
   @override
@@ -522,8 +842,13 @@ class _DailyProgressBentoCard extends StatelessWidget {
     final timeProgress =
         totalMinutes > 0 ? (doneMinutes / totalMinutes).clamp(0.0, 1.0) : 0.0;
 
+    final hoursText = totalMinutes > 0
+        ? '${(doneMinutes / 60).toStringAsFixed(1)}/${(totalMinutes / 60).toStringAsFixed(1)}h'
+        : '0.0h';
+    final ringSize = isCompact ? 48.0 : 64.0;
+
     return Container(
-      height: 164,
+      constraints: const BoxConstraints(minHeight: 164),
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: AppPalette.cardDark,
@@ -559,8 +884,8 @@ class _DailyProgressBentoCard extends StatelessWidget {
           Row(
             children: [
               SizedBox(
-                width: 68,
-                height: 68,
+                width: ringSize,
+                height: ringSize,
                 child: CustomPaint(
                   painter: _ConcentricRingPainter(
                     outerProgress: classProgress,
@@ -568,7 +893,7 @@ class _DailyProgressBentoCard extends StatelessWidget {
                   ),
                 ),
               ),
-              const SizedBox(width: 10),
+              SizedBox(width: isCompact ? 8 : 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -580,16 +905,18 @@ class _DailyProgressBentoCard extends StatelessWidget {
                           size: 13,
                           color: AppPalette.electricBlue,
                         ),
-                        const SizedBox(width: 5),
-                        Flexible(
-                          child: Text(
-                            '$doneCount/$totalCount',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w700,
-                              color: AppPalette.inkWhite,
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              '$doneCount/$totalCount',
+                              style: const TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppPalette.inkWhite,
+                              ),
                             ),
                           ),
                         ),
@@ -603,16 +930,18 @@ class _DailyProgressBentoCard extends StatelessWidget {
                           size: 13,
                           color: AppPalette.inkWhite,
                         ),
-                        const SizedBox(width: 5),
-                        Flexible(
-                          child: Text(
-                            '${(doneMinutes / 60).toStringAsFixed(1)}h',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: AppPalette.inkMuted,
+                        const SizedBox(width: 4),
+                        Expanded(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              hoursText,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: AppPalette.inkMuted,
+                              ),
                             ),
                           ),
                         ),
@@ -641,13 +970,14 @@ class _ConcentricRingPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final center = Offset(size.width / 2, size.height / 2);
-    final outerRadius = (size.width / 2) - 5;
-    final innerRadius = outerRadius - 11;
+    final stroke = (size.width * 0.1).clamp(4.5, 7.0);
+    final outerRadius = (size.width / 2) - stroke * 0.7;
+    final innerRadius = outerRadius - stroke * 1.55;
 
     final trackPaint = Paint()
       ..color = AppPalette.cardElevated
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 7;
+      ..strokeWidth = stroke;
 
     canvas.drawCircle(center, outerRadius, trackPaint);
     canvas.drawCircle(center, innerRadius, trackPaint);
@@ -656,7 +986,7 @@ class _ConcentricRingPainter extends CustomPainter {
       final outerPaint = Paint()
         ..color = AppPalette.electricBlue
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 7
+        ..strokeWidth = stroke
         ..strokeCap = StrokeCap.round;
       canvas.drawArc(
         Rect.fromCircle(center: center, radius: outerRadius),
@@ -671,7 +1001,7 @@ class _ConcentricRingPainter extends CustomPainter {
       final innerPaint = Paint()
         ..color = AppPalette.inkWhite
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 7
+        ..strokeWidth = stroke
         ..strokeCap = StrokeCap.round;
       canvas.drawArc(
         Rect.fromCircle(center: center, radius: innerRadius),

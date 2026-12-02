@@ -10,11 +10,15 @@ import '../widgets/class_card.dart';
 class WeeklyScreen extends StatefulWidget {
   final List<ClassSession> allClasses;
   final DateTime Function()? nowProvider;
+  final Future<void> Function()? onRefresh;
+  final bool isOffline;
 
   const WeeklyScreen({
     super.key,
     required this.allClasses,
     this.nowProvider,
+    this.onRefresh,
+    this.isOffline = false,
   });
 
   @override
@@ -23,7 +27,7 @@ class WeeklyScreen extends StatefulWidget {
 
 class _WeeklyScreenState extends State<WeeklyScreen>
     with WidgetsBindingObserver {
-  static const List<String> _days = [
+  static const List<String> _baseDays = [
     'Monday',
     'Tuesday',
     'Wednesday',
@@ -35,11 +39,19 @@ class _WeeklyScreenState extends State<WeeklyScreen>
   late int _selectedDayIndex;
   Timer? _refreshTimer;
 
+  List<String> get _days {
+    final hasSunday = widget.allClasses.any(
+      (c) => c.dayOfWeek.trim().toLowerCase() == 'sunday',
+    );
+    return hasSunday ? [..._baseDays, 'Sunday'] : _baseDays;
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    final todayName = DateFormat('EEEE').format((widget.nowProvider ?? DateTime.now)());
+    final todayName =
+        DateFormat('EEEE').format((widget.nowProvider ?? DateTime.now)());
     final foundIndex = _days.indexOf(todayName);
     _selectedDayIndex = foundIndex >= 0 ? foundIndex : 0;
     _refreshTimer = Timer.periodic(
@@ -65,18 +77,22 @@ class _WeeklyScreenState extends State<WeeklyScreen>
   }
 
   String _formatStartHour(ClassSession session) {
-    final period = session.startHour >= 12 ? 'PM' : 'AM';
-    final h12 = session.startHour % 12 == 0 ? 12 : session.startHour % 12;
-    final min = session.startMinute.toString().padLeft(2, '0');
+    final safeH = session.startHour.clamp(0, 23);
+    final safeM = session.startMinute.clamp(0, 59);
+    final period = safeH >= 12 ? 'PM' : 'AM';
+    final h12 = safeH % 12 == 0 ? 12 : safeH % 12;
+    final min = safeM.toString().padLeft(2, '0');
     return '$h12:$min\n$period';
   }
 
   @override
   Widget build(BuildContext context) {
-    final selectedDay = _days[_selectedDayIndex];
+    final days = _days;
+    final safeSelectedIndex = _selectedDayIndex.clamp(0, days.length - 1);
+    final selectedDay = days[safeSelectedIndex];
     final now = (widget.nowProvider ?? DateTime.now)();
     final todayName = DateFormat('EEEE').format(now);
-    final todayIndex = _days.indexOf(todayName);
+    final todayIndex = days.indexOf(todayName);
     final isSelectedToday = selectedDay.toLowerCase() == todayName.toLowerCase();
     final currentMinutes = now.hour * 60 + now.minute;
 
@@ -87,286 +103,336 @@ class _WeeklyScreenState extends State<WeeklyScreen>
 
     final totalMinutes = dayClasses.fold<int>(
       0,
-      (sum, c) => sum + (c.endTotalMinutes - c.startTotalMinutes).clamp(0, 600),
+      (sum, c) => sum + c.durationMinutes,
     );
     final hoursLabel =
         '${totalMinutes ~/ 60}h ${(totalMinutes % 60).toString().padLeft(2, '0')}m';
+
+    final listView = ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 110),
+      children: [
+        // Header
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Schedule',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.w800,
+                  color: AppPalette.inkWhite,
+                  letterSpacing: -0.4,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            if (widget.isOffline) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 6,
+                ),
+                decoration: BoxDecoration(
+                  color: AppPalette.flameOrange.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: AppPalette.flameOrange.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.cloud_off_rounded,
+                      size: 13,
+                      color: AppPalette.flameOrange,
+                    ),
+                    SizedBox(width: 4),
+                    Text(
+                      'Offline',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppPalette.flameOrange,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+            ],
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 7,
+              ),
+              decoration: BoxDecoration(
+                color: AppPalette.cardDark,
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: AppPalette.borderSubtle),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.calendar_month_rounded,
+                    size: 15,
+                    color: AppPalette.electricBlue,
+                  ),
+                  SizedBox(width: 6),
+                  Text(
+                    kSectionName,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppPalette.inkWhite,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 16),
+
+        // "Daily Goal" Style Horizontal Weekly Selector Bento Card
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: AppPalette.cardDark,
+            borderRadius: BorderRadius.circular(26),
+            border: Border.all(color: AppPalette.borderSubtle),
+          ),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  const Icon(
+                    Icons.bolt_rounded,
+                    size: 20,
+                    color: AppPalette.electricBlue,
+                  ),
+                  const SizedBox(width: 6),
+                  const Expanded(
+                    child: Text(
+                      'Weekly Overview',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w800,
+                        color: AppPalette.inkWhite,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const Icon(
+                    Icons.schedule_rounded,
+                    size: 14,
+                    color: AppPalette.inkMuted,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    hoursLabel,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppPalette.inkMuted,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: List.generate(days.length, (index) {
+                  final day = days[index];
+                  final isSelected = index == safeSelectedIndex;
+                  final isDayToday = index == todayIndex;
+                  final isPastDay = todayIndex != -1 && index < todayIndex;
+                  final count = widget.allClasses
+                      .where(
+                        (c) =>
+                            c.dayOfWeek.trim().toLowerCase() ==
+                            day.toLowerCase(),
+                      )
+                      .length;
+
+                  return Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2.5),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(14),
+                        onTap: () => setState(() => _selectedDayIndex = index),
+                        child: Column(
+                          children: [
+                            AnimatedContainer(
+                              duration: const Duration(milliseconds: 160),
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                              decoration: BoxDecoration(
+                                color: isSelected
+                                    ? AppPalette.cardElevated
+                                    : AppPalette.bgDark,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: isSelected
+                                      ? AppPalette.electricBlue
+                                      : AppPalette.borderSubtle,
+                                  width: isSelected ? 1.5 : 1,
+                                ),
+                              ),
+                              child: Column(
+                                children: [
+                                  _DayStatusIcon(
+                                    count: count,
+                                    isPast: isPastDay,
+                                    isToday: isDayToday,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    child: Text(
+                                      day.substring(0, 3),
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: isSelected
+                                            ? AppPalette.electricBlue
+                                            : AppPalette.inkMuted,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            AnimatedContainer(
+                              duration: const Duration(milliseconds: 160),
+                              height: 3,
+                              width: isSelected ? 22 : 0,
+                              decoration: BoxDecoration(
+                                color: AppPalette.electricBlue,
+                                borderRadius: BorderRadius.circular(2),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 20),
+
+        // Day Timeline Header
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '$selectedDay\'s Classes',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  color: AppPalette.inkWhite,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+
+        if (dayClasses.isEmpty)
+          Container(
+            padding: const EdgeInsets.all(28),
+            decoration: BoxDecoration(
+              color: AppPalette.cardDark,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: AppPalette.borderSubtle),
+            ),
+            child: Column(
+              children: [
+                const Icon(
+                  Icons.bedtime_rounded,
+                  size: 40,
+                  color: AppPalette.inkMuted,
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'No classes on $selectedDay',
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    color: AppPalette.inkWhite,
+                  ),
+                ),
+              ],
+            ),
+          )
+        else
+          ...dayClasses.map((session) {
+            final isOngoing = isSelectedToday &&
+                currentMinutes >= session.startTotalMinutes &&
+                currentMinutes < session.endTotalMinutes;
+            final isDone = isSelectedToday &&
+                currentMinutes >= session.endTotalMinutes;
+
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  SizedBox(
+                    width: 54,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        _formatStartHour(session),
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppPalette.inkMuted,
+                          height: 1.25,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: ClassCard(
+                      session: session,
+                      isOngoing: isOngoing,
+                      isDone: isDone,
+                      compact: true,
+                      nowProvider: widget.nowProvider,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
+      ],
+    );
 
     return Container(
       color: AppPalette.bgDark,
       child: SafeArea(
         bottom: false,
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(18, 12, 18, 110),
-          children: [
-            // Header
-            Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    'Schedule',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.w800,
-                      color: AppPalette.inkWhite,
-                      letterSpacing: -0.4,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 7,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppPalette.cardDark,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: AppPalette.borderSubtle),
-                  ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.calendar_month_rounded,
-                        size: 15,
-                        color: AppPalette.electricBlue,
-                      ),
-                      SizedBox(width: 6),
-                      Text(
-                        kSectionName,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppPalette.inkWhite,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-
-            // "Daily Goal" Style Horizontal Weekly Selector Bento Card
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: AppPalette.cardDark,
-                borderRadius: BorderRadius.circular(26),
-                border: Border.all(color: AppPalette.borderSubtle),
-              ),
-              child: Column(
-                children: [
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.bolt_rounded,
-                        size: 20,
-                        color: AppPalette.electricBlue,
-                      ),
-                      const SizedBox(width: 6),
-                      const Expanded(
-                        child: Text(
-                          'Weekly Overview',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w800,
-                            color: AppPalette.inkWhite,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      const Icon(
-                        Icons.schedule_rounded,
-                        size: 14,
-                        color: AppPalette.inkMuted,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        hoursLabel,
-                        style: const TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppPalette.inkMuted,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: List.generate(_days.length, (index) {
-                      final day = _days[index];
-                      final isSelected = index == _selectedDayIndex;
-                      final isDayToday = index == todayIndex;
-                      final isPastDay =
-                          todayIndex != -1 && index < todayIndex;
-                      final count = widget.allClasses
-                          .where(
-                            (c) =>
-                                c.dayOfWeek.trim().toLowerCase() ==
-                                day.toLowerCase(),
-                          )
-                          .length;
-
-                      return Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 3),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(14),
-                            onTap: () =>
-                                setState(() => _selectedDayIndex = index),
-                            child: Column(
-                              children: [
-                                AnimatedContainer(
-                                  duration: const Duration(milliseconds: 160),
-                                  padding:
-                                      const EdgeInsets.symmetric(vertical: 10),
-                                  decoration: BoxDecoration(
-                                    color: isSelected
-                                        ? AppPalette.cardElevated
-                                        : AppPalette.bgDark,
-                                    borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(
-                                      color: isSelected
-                                          ? AppPalette.electricBlue
-                                          : AppPalette.borderSubtle,
-                                      width: isSelected ? 1.5 : 1,
-                                    ),
-                                  ),
-                                  child: Column(
-                                    children: [
-                                      _DayStatusIcon(
-                                        count: count,
-                                        isPast: isPastDay,
-                                        isToday: isDayToday,
-                                      ),
-                                      const SizedBox(height: 8),
-                                      Text(
-                                        day.substring(0, 3),
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w700,
-                                          color: isSelected
-                                              ? AppPalette.electricBlue
-                                              : AppPalette.inkMuted,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                AnimatedContainer(
-                                  duration: const Duration(milliseconds: 160),
-                                  height: 3,
-                                  width: isSelected ? 22 : 0,
-                                  decoration: BoxDecoration(
-                                    color: AppPalette.electricBlue,
-                                    borderRadius: BorderRadius.circular(2),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      );
-                    }),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
-
-            // Day Timeline Header
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '$selectedDay\'s Classes',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
-                      color: AppPalette.inkWhite,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-
-            if (dayClasses.isEmpty)
-              Container(
-                padding: const EdgeInsets.all(28),
-                decoration: BoxDecoration(
-                  color: AppPalette.cardDark,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(color: AppPalette.borderSubtle),
-                ),
-                child: Column(
-                  children: [
-                    const Icon(
-                      Icons.bedtime_rounded,
-                      size: 40,
-                      color: AppPalette.inkMuted,
-                    ),
-                    const SizedBox(height: 10),
-                    Text(
-                      'No classes on $selectedDay',
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: AppPalette.inkWhite,
-                      ),
-                    ),
-                  ],
-                ),
+        child: widget.onRefresh != null
+            ? RefreshIndicator(
+                onRefresh: widget.onRefresh!,
+                color: AppPalette.electricBlue,
+                backgroundColor: AppPalette.cardDark,
+                child: listView,
               )
-            else
-              ...dayClasses.map((session) {
-                final isOngoing = isSelectedToday &&
-                    currentMinutes >= session.startTotalMinutes &&
-                    currentMinutes < session.endTotalMinutes;
-                final isDone = isSelectedToday &&
-                    currentMinutes >= session.endTotalMinutes;
-
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      SizedBox(
-                        width: 48,
-                        child: Text(
-                          _formatStartHour(session),
-                          style: const TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: AppPalette.inkMuted,
-                            height: 1.25,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: ClassCard(
-                          session: session,
-                          isOngoing: isOngoing,
-                          isDone: isDone,
-                          compact: true,
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              }),
-          ],
-        ),
+            : listView,
       ),
     );
   }

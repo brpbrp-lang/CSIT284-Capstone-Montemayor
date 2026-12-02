@@ -10,6 +10,9 @@ import 'package:capstone_montemayor/main.dart';
 import 'package:capstone_montemayor/models/class_session.dart';
 import 'package:capstone_montemayor/screens/today_screen.dart';
 import 'package:capstone_montemayor/screens/weekly_screen.dart';
+import 'package:capstone_montemayor/services/notification_service.dart';
+import 'package:capstone_montemayor/theme/subject_colors.dart';
+import 'package:capstone_montemayor/widgets/class_details_sheet.dart';
 
 void main() {
   testWidgets(
@@ -213,4 +216,289 @@ void main() {
       expect(find.text('Weekly Overview'), findsOneWidget);
     },
   );
+
+  test('ClassSession.fromMap sanitizes malformed Firebase payloads', () {
+    final parsed = ClassSession.fromMap('bad_1', {
+      'courseCode': 101,
+      'courseTitle': '   ',
+      'dayOfWeek': '  Friday ',
+      'startHour': '25',
+      'startMinute': -10,
+      'endHour': 13,
+      'endMinute': 75,
+      'room': '',
+      'instructor': null,
+      'isOverload': null,
+      'statusNote': '   ',
+    });
+
+    expect(parsed.courseCode, '101');
+    expect(parsed.courseTitle, 'Untitled Class');
+    expect(parsed.dayOfWeek, 'Friday');
+    expect(parsed.startHour, 23);
+    expect(parsed.startMinute, 0);
+    expect(parsed.endHour, 13);
+    expect(parsed.endMinute, 59);
+    expect(parsed.room, 'TBA');
+    expect(parsed.instructor, 'TBA');
+    expect(parsed.isOverload, isFalse);
+    expect(parsed.statusNote, isNull);
+    expect(parsed.hasStatusNote, isFalse);
+  });
+
+  testWidgets(
+    'HomeShell parses Firebase JSON list payloads with null holes',
+    (WidgetTester tester) async {
+      final mockClient = MockClient((request) async {
+        return http.Response(
+          json.encode([
+            null,
+            {
+              'courseCode': 'CSIT321',
+              'courseTitle': 'Application Development',
+              'dayOfWeek': 'Monday',
+              'startHour': 10,
+              'startMinute': 30,
+              'endHour': 13,
+              'endMinute': 30,
+              'room': 'NGE204',
+              'instructor': 'CIT-U Faculty',
+            },
+          ]),
+          200,
+        );
+      });
+
+      await tester.pumpWidget(
+        TimetableApp(
+          httpClient: mockClient,
+          enableNotifications: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Daily Goal'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'HomeShell falls back to offline dummy schedule on network exception',
+    (WidgetTester tester) async {
+      final mockClient = MockClient((_) async {
+        throw http.ClientException('No internet');
+      });
+
+      await tester.pumpWidget(
+        TimetableApp(
+          httpClient: mockClient,
+          enableNotifications: false,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Daily Goal'), findsOneWidget);
+      expect(find.byIcon(Icons.cloud_off_rounded), findsOneWidget);
+    },
+  );
+
+  test('NotificationService computes 10-min pre-class reminder accurately', () {
+    const monClass = ClassSession(
+      id: 'mon_1',
+      courseCode: 'CSIT321',
+      courseTitle: 'Application Development',
+      dayOfWeek: 'Monday',
+      startHour: 10,
+      startMinute: 30,
+      endHour: 13,
+      endMinute: 30,
+      room: 'NGE204',
+      instructor: 'CIT-U Faculty',
+    );
+    const midnightClass = ClassSession(
+      id: 'mon_0',
+      courseCode: 'MID001',
+      courseTitle: 'Midnight Lab',
+      dayOfWeek: 'Monday',
+      startHour: 0,
+      startMinute: 5,
+      endHour: 1,
+      endMinute: 0,
+      room: 'Online',
+      instructor: 'CIT-U Faculty',
+    );
+    const invalidDay = ClassSession(
+      id: 'bad',
+      courseCode: 'BAD',
+      courseTitle: 'Invalid',
+      dayOfWeek: 'Funday',
+      startHour: 8,
+      startMinute: 0,
+      endHour: 9,
+      endMinute: 0,
+      room: 'TBA',
+      instructor: 'TBA',
+    );
+
+    // Monday Nov 23, 2026 at 10:00 AM -> reminder at 10:20 AM same day
+    final sameDay = NotificationService.computeNextReminderDateTime(
+      monClass,
+      now: DateTime(2026, 11, 23, 10, 0),
+    );
+    expect(sameDay, DateTime(2026, 11, 23, 10, 20));
+
+    // Monday Nov 23, 2026 at 10:25 AM -> reminder window passed, rolls +7 days
+    final nextWeek = NotificationService.computeNextReminderDateTime(
+      monClass,
+      now: DateTime(2026, 11, 23, 10, 25),
+    );
+    expect(nextWeek, DateTime(2026, 11, 30, 10, 20));
+
+    // Sunday Nov 22, 2026 at 23:50 -> Monday 00:05 reminder is Sunday 23:55
+    final beforeMidnight = NotificationService.computeNextReminderDateTime(
+      midnightClass,
+      now: DateTime(2026, 11, 22, 23, 50),
+    );
+    expect(beforeMidnight, DateTime(2026, 11, 22, 23, 55));
+
+    expect(NotificationService.computeNextReminderDateTime(invalidDay), isNull);
+
+    final nextUpcoming = NotificationService.getNextUpcomingReminder(
+      kDummySchedule,
+      now: DateTime(2026, 11, 23, 9, 0), // Monday 9:00 AM
+    );
+    expect(nextUpcoming?.session.courseCode, 'CSIT321');
+    expect(nextUpcoming?.reminderTime, DateTime(2026, 11, 23, 10, 20));
+  });
+
+  testWidgets(
+    'TodayScreen shows Free on Sunday, advisory banner, and Reminders sheet',
+    (WidgetTester tester) async {
+      // Sunday, Nov 22, 2026
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TodayScreen(
+              allClasses: kDummySchedule,
+              nowProvider: () => DateTime(2026, 11, 22, 10, 0),
+              enableNotifications: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Free'), findsOneWidget);
+      expect(find.text('No classes today'), findsWidgets);
+
+      // Tap reminder bell to open Reminders & Sync sheet
+      await tester.tap(find.byIcon(Icons.notifications_none_rounded));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Reminders & Sync'), findsOneWidget);
+      expect(find.text('Next 10-Minute Alert'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      // Monday with an advisory note
+      const notedClasses = [
+        ClassSession(
+          id: 'mon_adv',
+          courseCode: 'CSIT321',
+          courseTitle: 'Application Development',
+          dayOfWeek: 'Monday',
+          startHour: 10,
+          startMinute: 30,
+          endHour: 13,
+          endMinute: 30,
+          room: 'Online',
+          instructor: 'CIT-U Faculty',
+          statusNote: 'Moved to Google Meet today',
+        ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: TodayScreen(
+              allClasses: notedClasses,
+              nowProvider: () => DateTime(2026, 11, 23, 9, 0),
+              enableNotifications: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.text('CSIT321: Moved to Google Meet today'),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'WeeklyScreen shows compact statusNote and ClassDetailsSheet fits 320px',
+    (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const classes = [
+        ClassSession(
+          id: 'mon_note',
+          courseCode: 'CSIT321',
+          courseTitle: 'Application Development',
+          dayOfWeek: ' Monday ',
+          startHour: 10,
+          startMinute: 30,
+          endHour: 13,
+          endMinute: 30,
+          room: 'NGE204',
+          instructor: 'CIT-U Faculty',
+          statusNote:
+              'Class moved to GLE301 today due to room maintenance in NGE.',
+        ),
+      ];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WeeklyScreen(
+              allClasses: classes,
+              nowProvider: () => DateTime(2026, 11, 23, 11, 0),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.text(
+          'Class moved to GLE301 today due to room maintenance in NGE.',
+        ),
+        findsOneWidget,
+      );
+
+      // Tap card to open ClassDetailsSheet on 320x568 viewport
+      await tester.tap(find.text('Application Development'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(ClassDetailsSheet), findsOneWidget);
+      expect(find.text('Class Advisory'), findsOneWidget);
+      expect(find.text('ONGOING'), findsOneWidget);
+      expect(find.text('Copy Class Info'), findsOneWidget);
+    },
+  );
+
+  test('SubjectColors differentiates BSIT 3 - G1 courses cleanly', () {
+    final codes = {
+      for (final s in kDummySchedule) s.courseCode,
+    };
+    final distinctColors = {
+      for (final code in codes) SubjectColors.getTheme(code).primary,
+    };
+    // 7 courses mapped across all 6 palette colors
+    expect(distinctColors.length, 6);
+  });
 }

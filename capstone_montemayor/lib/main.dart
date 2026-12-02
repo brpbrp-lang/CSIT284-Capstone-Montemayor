@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:device_frame/device_frame.dart';
 import 'package:flutter/foundation.dart';
@@ -16,17 +17,17 @@ const String kFirebaseDbHost =
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await NotificationService.instance.init();
-  await NotificationService.instance
-      .scheduleWeeklyClassReminders(kDummySchedule);
+  unawaited(
+    NotificationService.instance.scheduleWeeklyClassReminders(kDummySchedule),
+  );
 
   // Show the iPhone 15 Pro frame on Web/Desktop, or launch full-screen on mobile
- final bool usePhoneFrame = kIsWeb ||
+  final bool usePhoneFrame = kIsWeb ||
       defaultTargetPlatform == TargetPlatform.windows ||
       defaultTargetPlatform == TargetPlatform.macOS ||
       defaultTargetPlatform == TargetPlatform.linux;
 
   runApp(usePhoneFrame ? const PhonePreview() : const TimetableApp());
-
 }
 
 class PhonePreview extends StatelessWidget {
@@ -56,7 +57,16 @@ class PhonePreview extends StatelessWidget {
 }
 
 class TimetableApp extends StatelessWidget {
-  const TimetableApp({super.key});
+  final List<ClassSession>? initialClasses;
+  final http.Client? httpClient;
+  final bool enableNotifications;
+
+  const TimetableApp({
+    super.key,
+    this.initialClasses,
+    this.httpClient,
+    this.enableNotifications = true,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -69,37 +79,88 @@ class TimetableApp extends StatelessWidget {
         colorSchemeSeed: AppPalette.electricBlue,
         scaffoldBackgroundColor: AppPalette.bgDark,
       ),
-      home: const HomeShell(),
+      home: HomeShell(
+        initialClasses: initialClasses,
+        httpClient: httpClient,
+        enableNotifications: enableNotifications,
+      ),
     );
   }
 }
 
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key});
+  final List<ClassSession>? initialClasses;
+  final http.Client? httpClient;
+  final bool enableNotifications;
+
+  const HomeShell({
+    super.key,
+    this.initialClasses,
+    this.httpClient,
+    this.enableNotifications = true,
+  });
 
   @override
   State<HomeShell> createState() => _HomeShellState();
 }
 
 class _HomeShellState extends State<HomeShell> {
+  static const Duration _requestTimeout = Duration(seconds: 8);
+
+  late final http.Client _client;
+  late final bool _ownsClient;
+
   int _selectedIndex = 0;
   List<ClassSession> _classes = [];
   bool _isLoading = true;
+  bool _isOffline = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    _loadClasses();
+    _ownsClient = widget.httpClient == null;
+    _client = widget.httpClient ?? http.Client();
+
+    if (widget.initialClasses != null) {
+      _classes = List<ClassSession>.from(widget.initialClasses!);
+      _isLoading = false;
+      _isOffline = false;
+    } else {
+      _loadClasses();
+    }
   }
 
-  Future<void> _loadClasses() async {
+  @override
+  void dispose() {
+    if (_ownsClient) {
+      _client.close();
+    }
+    super.dispose();
+  }
+
+  Future<void> _loadClasses({bool isRefresh = false}) async {
+    if (!isRefresh && mounted) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
+
     final url = Uri.https(kFirebaseDbHost, 'schedule.json');
 
     try {
-      final response = await http.get(url);
+      final response = await _client.get(url).timeout(_requestTimeout);
+
+      if (!mounted) return;
 
       if (response.statusCode >= 400) {
+        if (isRefresh && _classes.isNotEmpty) {
+          _showSyncSnackBar(
+            'Unable to reach server (HTTP ${response.statusCode}).',
+          );
+          return;
+        }
         setState(() {
           _error = 'Failed to fetch schedule. Please try again later.';
           _isLoading = false;
@@ -107,35 +168,92 @@ class _HomeShellState extends State<HomeShell> {
         return;
       }
 
+      final trimmedBody = response.body.trim();
       // Firebase returns 'null' when the node is empty
-      if (response.body == 'null') {
+      if (trimmedBody.isEmpty || trimmedBody == 'null') {
         await _seedScheduleToFirebase();
         return;
       }
 
-      final Map<String, dynamic> listData = json.decode(response.body);
-      final List<ClassSession> loadedClasses = [];
+      final dynamic decoded = json.decode(trimmedBody);
+      final List<ClassSession> loadedClasses = _parseSchedulePayload(decoded);
 
-      for (final item in listData.entries) {
-        loadedClasses.add(
-          ClassSession.fromMap(item.key, item.value as Map<String, dynamic>),
-        );
-      }
+      if (!mounted) return;
 
       setState(() {
         _classes = loadedClasses;
         _isLoading = false;
+        _isOffline = false;
+        _error = null;
       });
 
-      await NotificationService.instance
-          .scheduleWeeklyClassReminders(loadedClasses);
-    } catch (err) {
-      // Fallback to local dummy data if offline while keeping error clear
+      if (widget.enableNotifications) {
+        await NotificationService.instance
+            .scheduleWeeklyClassReminders(loadedClasses);
+      }
+
+      if (isRefresh && mounted) {
+        _showSyncSnackBar('Schedule synced with cloud.');
+      }
+    } catch (_) {
+      if (!mounted) return;
+
+      if (isRefresh && _classes.isNotEmpty) {
+        setState(() => _isOffline = true);
+        _showSyncSnackBar('Offline — showing current schedule.');
+        return;
+      }
+
+      // Fallback to local dummy data when network/timeout fails
       setState(() {
-        _classes = kDummySchedule;
+        _classes = List<ClassSession>.from(kDummySchedule);
         _isLoading = false;
+        _isOffline = true;
+        _error = null;
       });
+
+      if (widget.enableNotifications) {
+        await NotificationService.instance
+            .scheduleWeeklyClassReminders(kDummySchedule);
+      }
     }
+  }
+
+  List<ClassSession> _parseSchedulePayload(dynamic decoded) {
+    final List<ClassSession> loadedClasses = [];
+
+    if (decoded is Map<String, dynamic>) {
+      for (final entry in decoded.entries) {
+        final value = entry.value;
+        if (value is Map<String, dynamic>) {
+          loadedClasses.add(ClassSession.fromMap(entry.key, value));
+        } else if (value is Map) {
+          loadedClasses.add(
+            ClassSession.fromMap(
+              entry.key,
+              Map<String, dynamic>.from(value),
+            ),
+          );
+        }
+      }
+      return loadedClasses;
+    }
+
+    if (decoded is List) {
+      for (var i = 0; i < decoded.length; i++) {
+        final value = decoded[i];
+        if (value is Map<String, dynamic>) {
+          loadedClasses.add(ClassSession.fromMap('$i', value));
+        } else if (value is Map) {
+          loadedClasses.add(
+            ClassSession.fromMap('$i', Map<String, dynamic>.from(value)),
+          );
+        }
+      }
+      return loadedClasses;
+    }
+
+    throw const FormatException('Unexpected schedule JSON structure.');
   }
 
   Future<void> _seedScheduleToFirebase() async {
@@ -144,16 +262,53 @@ class _HomeShellState extends State<HomeShell> {
       for (final session in kDummySchedule) session.id: session.toMap(),
     };
 
-    await http.put(
-      url,
-      headers: {'Content-Type': 'application/json'},
-      body: json.encode(seedMap),
-    );
+    final putResponse = await _client
+        .put(
+          url,
+          headers: {'Content-Type': 'application/json'},
+          body: json.encode(seedMap),
+        )
+        .timeout(_requestTimeout);
 
+    if (!mounted) return;
+
+    final seedFailed = putResponse.statusCode >= 400;
     setState(() {
-      _classes = kDummySchedule;
+      _classes = List<ClassSession>.from(kDummySchedule);
       _isLoading = false;
+      _isOffline = seedFailed;
+      _error = null;
     });
+
+    if (widget.enableNotifications) {
+      await NotificationService.instance
+          .scheduleWeeklyClassReminders(kDummySchedule);
+    }
+  }
+
+  void _useOfflineSchedule() {
+    setState(() {
+      _classes = List<ClassSession>.from(kDummySchedule);
+      _isLoading = false;
+      _isOffline = true;
+      _error = null;
+    });
+    if (widget.enableNotifications) {
+      unawaited(
+        NotificationService.instance
+            .scheduleWeeklyClassReminders(kDummySchedule),
+      );
+    }
+  }
+
+  void _showSyncSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   @override
@@ -166,15 +321,99 @@ class _HomeShellState extends State<HomeShell> {
       );
     } else if (_error != null) {
       bodyContent = Center(
-        child: Text(
-          _error!,
-          style: const TextStyle(color: AppPalette.inkMuted),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(24, 24, 24, 110),
+          child: Container(
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+              color: AppPalette.cardDark,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: AppPalette.borderSubtle),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(
+                  Icons.cloud_off_rounded,
+                  size: 44,
+                  color: AppPalette.flameOrange,
+                ),
+                const SizedBox(height: 12),
+                const Text(
+                  'Unable to Load Schedule',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    color: AppPalette.inkWhite,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  _error!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: AppPalette.inkMuted,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () => _loadClasses(),
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('Retry'),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppPalette.electricBlue,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _useOfflineSchedule,
+                    icon: const Icon(Icons.offline_pin_outlined, size: 18),
+                    label: const Text('Use Offline Schedule'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppPalette.inkWhite,
+                      side: const BorderSide(color: AppPalette.borderSubtle),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       );
     } else {
+      final refreshCallback =
+          widget.initialClasses == null || widget.httpClient != null
+              ? () => _loadClasses(isRefresh: true)
+              : null;
+
       final screens = [
-        TodayScreen(allClasses: _classes),
-        WeeklyScreen(allClasses: _classes),
+        TodayScreen(
+          allClasses: _classes,
+          onRefresh: refreshCallback,
+          isOffline: _isOffline,
+          enableNotifications: widget.enableNotifications,
+        ),
+        WeeklyScreen(
+          allClasses: _classes,
+          onRefresh: refreshCallback,
+          isOffline: _isOffline,
+        ),
       ];
       bodyContent = IndexedStack(
         index: _selectedIndex,
@@ -186,7 +425,7 @@ class _HomeShellState extends State<HomeShell> {
       extendBody: true,
       body: bodyContent,
       bottomNavigationBar: SafeArea(
-        minimum: const EdgeInsets.fromLTRB(56, 0, 56, 16),
+        minimum: const EdgeInsets.fromLTRB(36, 0, 36, 16),
         child: Container(
           height: 66,
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -250,6 +489,7 @@ class _FloatingNavItem extends StatelessWidget {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
         height: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
         decoration: BoxDecoration(
           color: selected ? AppPalette.electricBlue : Colors.transparent,
           borderRadius: BorderRadius.circular(28),
@@ -265,14 +505,20 @@ class _FloatingNavItem extends StatelessWidget {
                   : Colors.white.withValues(alpha: 0.65),
             ),
             const SizedBox(width: 6),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: selected
-                    ? Colors.white
-                    : Colors.white.withValues(alpha: 0.65),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: selected
+                        ? Colors.white
+                        : Colors.white.withValues(alpha: 0.65),
+                  ),
+                ),
               ),
             ),
           ],

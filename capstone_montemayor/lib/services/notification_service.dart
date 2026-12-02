@@ -5,6 +5,28 @@ import 'package:timezone/timezone.dart' as tz;
 
 import '../models/class_session.dart';
 
+class NotificationPermissionStatus {
+  final bool supported;
+  final bool notificationsEnabled;
+  final bool exactAlarmsEnabled;
+
+  const NotificationPermissionStatus({
+    required this.supported,
+    required this.notificationsEnabled,
+    required this.exactAlarmsEnabled,
+  });
+}
+
+class UpcomingReminderInfo {
+  final ClassSession session;
+  final DateTime reminderTime;
+
+  const UpcomingReminderInfo({
+    required this.session,
+    required this.reminderTime,
+  });
+}
+
 /// Handles local notification initialization and automated 10-minute-before
 /// weekly class reminders.
 class NotificationService {
@@ -16,6 +38,7 @@ class NotificationService {
       FlutterLocalNotificationsPlugin();
 
   bool _initialized = false;
+  bool _timeZonesInitialized = false;
 
   static const String _channelId = 'class_reminders';
   static const String _channelName = 'Class Reminders';
@@ -32,23 +55,29 @@ class NotificationService {
     'sunday': DateTime.sunday,
   };
 
-  bool get _isSupportedPlatform {
+  bool get isSupportedPlatform {
     if (kIsWeb) return false;
     return defaultTargetPlatform == TargetPlatform.android ||
         defaultTargetPlatform == TargetPlatform.iOS ||
         defaultTargetPlatform == TargetPlatform.macOS;
   }
 
+  void _ensureTimeZonesInitialized() {
+    if (_timeZonesInitialized) return;
+    tz.initializeTimeZones();
+    try {
+      tz.setLocalLocation(tz.getLocation('Asia/Manila'));
+    } catch (_) {
+      tz.setLocalLocation(tz.UTC);
+    }
+    _timeZonesInitialized = true;
+  }
+
   Future<void> init() async {
-    if (_initialized || !_isSupportedPlatform) return;
+    if (_initialized || !isSupportedPlatform) return;
 
     try {
-      tz.initializeTimeZones();
-      try {
-        tz.setLocalLocation(tz.getLocation('Asia/Manila'));
-      } catch (_) {
-        tz.setLocalLocation(tz.UTC);
-      }
+      _ensureTimeZonesInitialized();
 
       const androidSettings =
           AndroidInitializationSettings('@mipmap/ic_launcher');
@@ -68,8 +97,9 @@ class NotificationService {
 
       final androidImpl = _plugin.resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin>();
+      // Only request standard notification runtime permission on init; avoid
+      // launching Android 14+ system exact-alarm settings unexpectedly at startup.
       await androidImpl?.requestNotificationsPermission();
-      await androidImpl?.requestExactAlarmsPermission();
 
       _initialized = true;
     } catch (e) {
@@ -77,10 +107,68 @@ class NotificationService {
     }
   }
 
+  Future<NotificationPermissionStatus> getPermissionStatus() async {
+    if (!isSupportedPlatform) {
+      return const NotificationPermissionStatus(
+        supported: false,
+        notificationsEnabled: false,
+        exactAlarmsEnabled: false,
+      );
+    }
+
+    if (!_initialized) {
+      await init();
+    }
+
+    try {
+      final androidImpl = _plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      if (androidImpl != null) {
+        final notifEnabled =
+            await androidImpl.areNotificationsEnabled() ?? true;
+        final exactEnabled =
+            await androidImpl.canScheduleExactNotifications() ?? false;
+        return NotificationPermissionStatus(
+          supported: true,
+          notificationsEnabled: notifEnabled,
+          exactAlarmsEnabled: exactEnabled,
+        );
+      }
+
+      return NotificationPermissionStatus(
+        supported: true,
+        notificationsEnabled: _initialized,
+        exactAlarmsEnabled: _initialized,
+      );
+    } catch (e) {
+      debugPrint('NotificationService.getPermissionStatus failed: $e');
+      return const NotificationPermissionStatus(
+        supported: true,
+        notificationsEnabled: false,
+        exactAlarmsEnabled: false,
+      );
+    }
+  }
+
+  Future<bool> requestExactAlarmsPermission() async {
+    if (!isSupportedPlatform) return false;
+    if (!_initialized) {
+      await init();
+    }
+    try {
+      final androidImpl = _plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin>();
+      return await androidImpl?.requestExactAlarmsPermission() ?? false;
+    } catch (e) {
+      debugPrint('NotificationService.requestExactAlarmsPermission skipped: $e');
+      return false;
+    }
+  }
+
   /// Cancels any previously scheduled reminders and schedules a weekly
   /// recurring notification 10 minutes before each [ClassSession].
   Future<void> scheduleWeeklyClassReminders(List<ClassSession> classes) async {
-    if (!_isSupportedPlatform) return;
+    if (!isSupportedPlatform) return;
     if (!_initialized) {
       await init();
     }
@@ -116,11 +204,14 @@ class NotificationService {
         final scheduledDate = _nextReminderTime(session);
         if (scheduledDate == null) continue;
 
+        final body = session.hasStatusNote
+            ? '${session.courseTitle} starts in 10 minutes (${session.room}) · ${session.statusNote!.trim()}'
+            : '${session.courseTitle} starts in 10 minutes (${session.room})';
+
         await _plugin.zonedSchedule(
           id: i + 1,
           title: 'Upcoming Class: ${session.courseCode}',
-          body:
-              '${session.courseTitle} starts in 10 minutes (${session.room})',
+          body: body,
           scheduledDate: scheduledDate,
           notificationDetails: details,
           androidScheduleMode: scheduleMode,
@@ -133,8 +224,53 @@ class NotificationService {
     }
   }
 
+  /// Computes the next local [DateTime] 10 minutes before [session] starts.
+  static DateTime? computeNextReminderDateTime(
+    ClassSession session, {
+    DateTime? now,
+  }) {
+    final targetWeekday = _weekdayMap[session.dayOfWeek.trim().toLowerCase()];
+    if (targetWeekday == null) return null;
+
+    final reference = now ?? DateTime.now();
+    var classTime = DateTime(
+      reference.year,
+      reference.month,
+      reference.day,
+      session.startHour.clamp(0, 23),
+      session.startMinute.clamp(0, 59),
+    );
+
+    final daysUntilTarget = (targetWeekday - reference.weekday + 7) % 7;
+    classTime = classTime.add(Duration(days: daysUntilTarget));
+
+    var reminderTime = classTime.subtract(const Duration(minutes: 10));
+    if (!reminderTime.isAfter(reference)) {
+      reminderTime = reminderTime.add(const Duration(days: 7));
+    }
+
+    return reminderTime;
+  }
+
+  /// Returns the earliest upcoming 10-minute reminder from [classes].
+  static UpcomingReminderInfo? getNextUpcomingReminder(
+    List<ClassSession> classes, {
+    DateTime? now,
+  }) {
+    UpcomingReminderInfo? earliest;
+    for (final session in classes) {
+      final dt = computeNextReminderDateTime(session, now: now);
+      if (dt == null) continue;
+      if (earliest == null || dt.isBefore(earliest.reminderTime)) {
+        earliest = UpcomingReminderInfo(session: session, reminderTime: dt);
+      }
+    }
+    return earliest;
+  }
+
   /// Computes the next [tz.TZDateTime] 10 minutes before [session] starts.
   tz.TZDateTime? _nextReminderTime(ClassSession session) {
+    _ensureTimeZonesInitialized();
     final targetWeekday = _weekdayMap[session.dayOfWeek.trim().toLowerCase()];
     if (targetWeekday == null) return null;
 
@@ -144,8 +280,8 @@ class NotificationService {
       now.year,
       now.month,
       now.day,
-      session.startHour,
-      session.startMinute,
+      session.startHour.clamp(0, 23),
+      session.startMinute.clamp(0, 59),
     );
 
     final daysUntilTarget = (targetWeekday - now.weekday + 7) % 7;
