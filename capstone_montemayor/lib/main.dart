@@ -11,6 +11,7 @@ import 'screens/weekly_screen.dart';
 import 'services/local_schedule_service.dart';
 import 'services/notification_service.dart';
 import 'services/study_load_ai_service.dart';
+import 'services/study_load_import_service.dart';
 import 'theme/subject_colors.dart';
 import 'widgets/study_load_import_sheet.dart';
 
@@ -161,7 +162,9 @@ class _HomeShellState extends State<HomeShell> {
     await StudyLoadImportSheet.show(
       context,
       storageService: _storageService,
-      aiService: StudyLoadAiService(httpClient: widget.httpClient),
+      importService: StudyLoadImportService(
+        aiService: StudyLoadAiService(httpClient: widget.httpClient),
+      ),
       hasPersonalSchedule: _isPersonalSchedule,
       onScheduleImported: (imported) async {
         await _storageService.saveSchedule(imported);

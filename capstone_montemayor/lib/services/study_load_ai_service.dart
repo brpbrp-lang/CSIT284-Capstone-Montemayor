@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../models/class_session.dart';
+import 'day_code_parser.dart';
 
 class StudyLoadAiException implements Exception {
   final String message;
@@ -14,35 +15,18 @@ class StudyLoadAiException implements Exception {
 /// Uses Gemini Vision REST API to extract class sessions from a student's
 /// study load photo or screenshot.
 class StudyLoadAiService {
+  /// Preferred model. Google retires models over time, so the service falls
+  /// back to any model the API key actually has access to when this one 404s.
   static const String _model = 'gemini-2.5-flash';
+  static const List<String> _fallbackModels = [
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+    'gemini-flash-latest',
+    'gemini-2.5-flash-lite',
+    'gemini-1.5-flash',
+  ];
+  static const String _host = 'generativelanguage.googleapis.com';
   static const Duration _timeout = Duration(seconds: 35);
-
-  static const Map<String, String> _dayAliases = {
-    'm': 'Monday',
-    'mon': 'Monday',
-    'monday': 'Monday',
-    't': 'Tuesday',
-    'tue': 'Tuesday',
-    'tues': 'Tuesday',
-    'tuesday': 'Tuesday',
-    'w': 'Wednesday',
-    'wed': 'Wednesday',
-    'wednesday': 'Wednesday',
-    'th': 'Thursday',
-    'thu': 'Thursday',
-    'thur': 'Thursday',
-    'thurs': 'Thursday',
-    'thursday': 'Thursday',
-    'f': 'Friday',
-    'fri': 'Friday',
-    'friday': 'Friday',
-    's': 'Saturday',
-    'sat': 'Saturday',
-    'saturday': 'Saturday',
-    'su': 'Sunday',
-    'sun': 'Sunday',
-    'sunday': 'Sunday',
-  };
 
   final http.Client? httpClient;
 
@@ -67,12 +51,6 @@ class StudyLoadAiService {
         'Please enter your Gemini API key first.',
       );
     }
-
-    final uri = Uri.https(
-      'generativelanguage.googleapis.com',
-      '/v1beta/models/$_model:generateContent',
-      {'key': cleanKey},
-    );
 
     const prompt = '''
 Extract the student's class schedule from this study load image.
@@ -115,29 +93,64 @@ If no classes are readable, return [].
     final ownsClient = httpClient == null;
 
     try {
-      final response = await client
-          .post(
-            uri,
-            headers: {'Content-Type': 'application/json'},
-            body: json.encode(payload),
-          )
-          .timeout(_timeout);
+      late http.Response response;
+      String? apiErrorMessage;
+      final triedModels = <String>[];
+      var model = _model;
 
-      if (response.statusCode == 400 ||
-          response.statusCode == 401 ||
-          response.statusCode == 403) {
-        throw const StudyLoadAiException(
-          'Invalid or unauthorized Gemini API key. Check your key and try again.',
+      // Try the preferred model first, then fall back to whatever this API key
+      // can actually use. A 404 almost always means the model name is retired
+      // or unavailable for the key, not that the key itself is invalid.
+      for (var attempt = 0; attempt < 2; attempt++) {
+        triedModels.add(model);
+        response = await client
+            .post(
+              Uri.https(_host, '/v1beta/models/$model:generateContent', {
+                'key': cleanKey,
+              }),
+              headers: {'Content-Type': 'application/json'},
+              body: json.encode(payload),
+            )
+            .timeout(_timeout);
+
+        if (response.statusCode != 404) break;
+
+        apiErrorMessage = _apiErrorMessage(response.body);
+        final nextModel = await _pickAvailableModel(
+          apiKey: cleanKey,
+          client: client,
+          alreadyTried: triedModels,
+        );
+        if (nextModel == null) break;
+        model = nextModel;
+      }
+
+      final status = response.statusCode;
+      if (status >= 400 && status != 404) {
+        apiErrorMessage = _apiErrorMessage(response.body) ?? apiErrorMessage;
+      }
+      if (status == 400 || status == 401 || status == 403) {
+        throw StudyLoadAiException(
+          apiErrorMessage ??
+              'Invalid or unauthorized Gemini API key. Check your key and try again.',
         );
       }
-      if (response.statusCode == 429) {
+      if (status == 404) {
+        throw StudyLoadAiException(
+          'Gemini model unavailable (HTTP 404). '
+          '${apiErrorMessage ?? 'The API key may not have access to any Gemini image model.'}'
+          ' Tried: ${triedModels.join(', ')}.',
+        );
+      }
+      if (status == 429) {
         throw const StudyLoadAiException(
           'Gemini rate limit reached. Wait a moment and try again.',
         );
       }
-      if (response.statusCode >= 400) {
+      if (status >= 400) {
         throw StudyLoadAiException(
-          'Gemini API error (HTTP ${response.statusCode}). Please try again.',
+          'Gemini API error (HTTP $status). '
+          '${apiErrorMessage ?? 'Please try again.'}',
         );
       }
 
@@ -175,6 +188,88 @@ If no classes are readable, return [].
     }
   }
 
+  /// Pulls a human-readable message out of a Google API error response.
+  static String? _apiErrorMessage(String body) {
+    if (body.trim().isEmpty) return null;
+    try {
+      final decoded = json.decode(body);
+      if (decoded is Map && decoded['error'] is Map) {
+        final message = decoded['error']['message']?.toString().trim();
+        if (message != null && message.isNotEmpty) return message;
+      }
+    } catch (_) {
+      // Not JSON, fall through.
+    }
+    return null;
+  }
+
+  /// Asks the API which models the key can use for `generateContent` and
+  /// returns the best remaining candidate, or null when none is available.
+  static Future<String?> _pickAvailableModel({
+    required String apiKey,
+    required http.Client client,
+    required List<String> alreadyTried,
+  }) async {
+    final available = <String>[];
+    try {
+      final uri = Uri.https(_host, '/v1beta/models', {
+        'key': apiKey,
+        'pageSize': '200',
+      });
+      final response = await client.get(uri).timeout(_timeout);
+      if (response.statusCode < 400) {
+        final decoded = json.decode(response.body);
+        final models = decoded is Map ? decoded['models'] : null;
+        if (models is List) {
+          for (final raw in models) {
+            if (raw is! Map) continue;
+            final methods = raw['supportedGenerationMethods'];
+            if (methods is List && !methods.contains('generateContent')) {
+              continue;
+            }
+            final name = raw['name']?.toString() ?? '';
+            final clean = name.startsWith('models/')
+                ? name.substring('models/'.length)
+                : name;
+            if (clean.isNotEmpty && !available.contains(clean)) {
+              available.add(clean);
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // Listing failed (offline, restricted key, ...): fall back to guesses.
+    }
+
+    final fromApi = available
+        .where((m) => !alreadyTried.contains(m))
+        .toList();
+    fromApi.sort(_compareModelPreference);
+    final ordered = <String>[
+      ...fromApi,
+      ..._fallbackModels.where((m) => !alreadyTried.contains(m)),
+    ];
+    return ordered.isEmpty ? null : ordered.first;
+  }
+
+  /// Prefers multimodal "flash" models over lite/preview/experimental ones.
+  static int _compareModelPreference(String a, String b) {
+    int score(String name) {
+      var value = 0;
+      if (name.contains('flash')) value += 20;
+      if (name.contains('2.5')) value += 8;
+      if (name.contains('2.0')) value += 6;
+      if (name.contains('lite')) value -= 5;
+      if (name.contains('preview') || name.contains('exp')) value -= 4;
+      if (name.contains('thinking')) value -= 3;
+      if (name.contains('image') || name.contains('tts')) value -= 10;
+      return value;
+    }
+
+    final diff = score(b) - score(a);
+    return diff != 0 ? diff : a.compareTo(b);
+  }
+
   /// Parses raw JSON text returned by Gemini into [ClassSession] entries.
   static List<ClassSession> parseAiScheduleJson(String rawText) {
     var cleaned = rawText.trim();
@@ -203,7 +298,7 @@ If no classes are readable, return [].
       if (raw is! Map) continue;
       final map = Map<String, dynamic>.from(raw);
 
-      final days = _extractDays(map['days'] ?? map['dayOfWeek']);
+      final days = DayCodeParser.parseAll(map['days'] ?? map['dayOfWeek']);
       if (days.isEmpty) continue;
 
       for (final day in days) {
@@ -218,56 +313,5 @@ If no classes are readable, return [].
     }
 
     return result;
-  }
-
-  static List<String> _extractDays(dynamic rawDays) {
-    final normalized = <String>[];
-
-    void addToken(String token) {
-      final clean = token.trim().toLowerCase();
-      final mapped = _dayAliases[clean];
-      if (mapped != null && !normalized.contains(mapped)) {
-        normalized.add(mapped);
-      }
-    }
-
-    void parseDayString(String value) {
-      final beforeCount = normalized.length;
-      final parts = value.split(RegExp(r'[,/\s]+'));
-      for (final p in parts) {
-        addToken(p);
-      }
-      if (normalized.length == beforeCount) {
-        // Handle compact codes like "MWF" or "TTH"
-        final upper = value.trim().toUpperCase();
-        var idx = 0;
-        while (idx < upper.length) {
-          if (idx + 1 < upper.length && upper.substring(idx, idx + 2) == 'TH') {
-            addToken('TH');
-            idx += 2;
-          } else if (idx + 1 < upper.length &&
-              upper.substring(idx, idx + 2) == 'SU') {
-            addToken('SU');
-            idx += 2;
-          } else {
-            addToken(upper[idx]);
-            idx += 1;
-          }
-        }
-      }
-    }
-
-    if (rawDays is List) {
-      for (final item in rawDays) {
-        parseDayString(item.toString());
-      }
-      return normalized;
-    }
-
-    if (rawDays is String) {
-      parseDayString(rawDays);
-    }
-
-    return normalized;
   }
 }

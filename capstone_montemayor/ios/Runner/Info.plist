@@ -26,6 +26,10 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Take a photo of your study load so the app can read your class schedule.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Choose a screenshot or photo of your study load so the app can read your class schedule.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

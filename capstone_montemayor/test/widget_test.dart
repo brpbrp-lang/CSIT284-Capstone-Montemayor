@@ -575,6 +575,75 @@ void main() {
     expect(extracted.last.dayOfWeek, 'Thursday');
   });
 
+  test('StudyLoadAiService retries with an available model after a 404', () async {
+    final requestedModels = <String>[];
+    final mockClient = MockClient((request) async {
+      if (request.method == 'GET') {
+        return http.Response(
+          json.encode({
+            'models': [
+              {'name': 'models/gemini-2.5-flash', 'supportedGenerationMethods': ['generateContent']},
+              {'name': 'models/text-embedding-004', 'supportedGenerationMethods': ['embedContent']},
+              {'name': 'models/gemini-2.0-flash', 'supportedGenerationMethods': ['generateContent']},
+            ],
+          }),
+          200,
+        );
+      }
+
+      final model = request.url.pathSegments[2].split(':').first;
+      requestedModels.add(model);
+
+      if (model == 'gemini-2.5-flash') {
+        return http.Response(
+          json.encode({
+            'error': {'message': 'models/gemini-2.5-flash is not found for API version v1beta'},
+          }),
+          404,
+        );
+      }
+
+      return http.Response(
+        json.encode({
+          'candidates': [
+            {
+              'content': {
+                'parts': [
+                  {
+                    'text': json.encode([
+                      {
+                        'courseCode': 'IT318',
+                        'courseTitle': 'Software Engineering',
+                        'days': ['Monday'],
+                        'startHour': 8,
+                        'startMinute': 0,
+                        'endHour': 9,
+                        'endMinute': 0,
+                        'room': 'GLE101',
+                        'instructor': 'TBA',
+                      },
+                    ]),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        200,
+      );
+    });
+
+    final ai = StudyLoadAiService(httpClient: mockClient);
+    final extracted = await ai.extractScheduleFromImage(
+      imageBytes: Uint8List.fromList([1, 2, 3]),
+      mimeType: 'image/jpeg',
+      apiKey: 'test-key',
+    );
+
+    expect(requestedModels, ['gemini-2.5-flash', 'gemini-2.0-flash']);
+    expect(extracted.single.courseCode, 'IT318');
+  });
+
   test('LocalScheduleService saves and loads personal schedule & API key', () async {
     SharedPreferences.setMockInitialValues({});
     final storage = LocalScheduleService();
