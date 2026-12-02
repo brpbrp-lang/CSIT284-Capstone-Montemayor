@@ -8,7 +8,9 @@ android {
     namespace = "com.example.capstone_montemayor"
     // flutter_local_notifications 23.x and androidx.core 1.19.0 require API 37.
     // Flutter 3.47's default compileSdk is 36, so pin the compile SDK explicitly.
+    // API 37 ships as minor-versioned platforms, so 37 + 0 targets android-37.0.
     compileSdk = 37
+    compileSdkMinor = 0
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
