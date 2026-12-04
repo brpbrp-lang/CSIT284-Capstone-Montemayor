@@ -1,16 +1,20 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:capstone_montemayor/data/dummy_data.dart';
 import 'package:capstone_montemayor/main.dart';
 import 'package:capstone_montemayor/models/class_session.dart';
 import 'package:capstone_montemayor/screens/today_screen.dart';
 import 'package:capstone_montemayor/screens/weekly_screen.dart';
+import 'package:capstone_montemayor/services/local_schedule_service.dart';
 import 'package:capstone_montemayor/services/notification_service.dart';
+import 'package:capstone_montemayor/services/study_load_ai_service.dart';
 import 'package:capstone_montemayor/theme/subject_colors.dart';
 import 'package:capstone_montemayor/widgets/class_details_sheet.dart';
 
@@ -500,5 +504,179 @@ void main() {
     };
     // 7 courses mapped across all 6 palette colors
     expect(distinctColors.length, 6);
+  });
+
+  test('StudyLoadAiService parses MWF/TTh and calls Gemini API cleanly', () async {
+    final parsed = StudyLoadAiService.parseAiScheduleJson('''
+```json
+[
+  {
+    "courseCode": "CS101",
+    "courseTitle": "Intro to Computing",
+    "days": ["MWF"],
+    "startHour": 9,
+    "startMinute": 0,
+    "endHour": 10,
+    "endMinute": 0,
+    "room": "NGE101",
+    "instructor": "Prof. Cruz"
+  }
+]
+```
+''');
+    expect(parsed.length, 3);
+    expect(parsed.map((e) => e.dayOfWeek).toList(), [
+      'Monday',
+      'Wednesday',
+      'Friday',
+    ]);
+
+    final mockClient = MockClient((request) async {
+      expect(request.url.host, 'generativelanguage.googleapis.com');
+      return http.Response(
+        json.encode({
+          'candidates': [
+            {
+              'content': {
+                'parts': [
+                  {
+                    'text': json.encode([
+                      {
+                        'courseCode': 'IT317',
+                        'courseTitle': 'Project Management',
+                        'days': ['Tuesday', 'Thursday'],
+                        'startHour': 13,
+                        'startMinute': 0,
+                        'endHour': 14,
+                        'endMinute': 30,
+                        'room': 'GLE202',
+                        'instructor': 'TBA',
+                      },
+                    ]),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        200,
+      );
+    });
+
+    final ai = StudyLoadAiService(httpClient: mockClient);
+    final extracted = await ai.extractScheduleFromImage(
+      imageBytes: Uint8List.fromList([1, 2, 3]),
+      mimeType: 'image/jpeg',
+      apiKey: 'test-key',
+    );
+    expect(extracted.length, 2);
+    expect(extracted.first.courseCode, 'IT317');
+    expect(extracted.first.dayOfWeek, 'Tuesday');
+    expect(extracted.last.dayOfWeek, 'Thursday');
+  });
+
+  test('StudyLoadAiService retries with an available model after a 404', () async {
+    final requestedModels = <String>[];
+    final mockClient = MockClient((request) async {
+      if (request.method == 'GET') {
+        return http.Response(
+          json.encode({
+            'models': [
+              {'name': 'models/gemini-2.5-flash', 'supportedGenerationMethods': ['generateContent']},
+              {'name': 'models/text-embedding-004', 'supportedGenerationMethods': ['embedContent']},
+              {'name': 'models/gemini-2.0-flash', 'supportedGenerationMethods': ['generateContent']},
+            ],
+          }),
+          200,
+        );
+      }
+
+      final model = request.url.pathSegments[2].split(':').first;
+      requestedModels.add(model);
+
+      if (model == 'gemini-2.5-flash') {
+        return http.Response(
+          json.encode({
+            'error': {'message': 'models/gemini-2.5-flash is not found for API version v1beta'},
+          }),
+          404,
+        );
+      }
+
+      return http.Response(
+        json.encode({
+          'candidates': [
+            {
+              'content': {
+                'parts': [
+                  {
+                    'text': json.encode([
+                      {
+                        'courseCode': 'IT318',
+                        'courseTitle': 'Software Engineering',
+                        'days': ['Monday'],
+                        'startHour': 8,
+                        'startMinute': 0,
+                        'endHour': 9,
+                        'endMinute': 0,
+                        'room': 'GLE101',
+                        'instructor': 'TBA',
+                      },
+                    ]),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        200,
+      );
+    });
+
+    final ai = StudyLoadAiService(httpClient: mockClient);
+    final extracted = await ai.extractScheduleFromImage(
+      imageBytes: Uint8List.fromList([1, 2, 3]),
+      mimeType: 'image/jpeg',
+      apiKey: 'test-key',
+    );
+
+    expect(requestedModels, ['gemini-2.5-flash', 'gemini-2.0-flash']);
+    expect(extracted.single.courseCode, 'IT318');
+  });
+
+  test('LocalScheduleService saves and loads personal schedule & API key', () async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = LocalScheduleService();
+
+    expect(await storage.loadSchedule(), isNull);
+    await storage.saveSchedule(kDummySchedule.take(2).toList());
+    final loaded = await storage.loadSchedule();
+    expect(loaded, isNotNull);
+    expect(loaded!.length, 2);
+    expect(loaded.first.courseCode, kDummySchedule.first.courseCode);
+
+    await storage.saveApiKey('  my-secret-key  ');
+    expect(await storage.loadApiKey(), 'my-secret-key');
+
+    await storage.clearSchedule();
+    expect(await storage.loadSchedule(), isNull);
+  });
+
+  testWidgets('TodayScreen opens AI Study Load Scanner sheet', (WidgetTester tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      const TimetableApp(
+        initialClasses: kDummySchedule,
+        enableNotifications: false,
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.byIcon(Icons.auto_awesome_rounded));
+    await tester.pumpAndSettle();
+
+    expect(find.text('AI Study Load Scanner'), findsOneWidget);
+    expect(find.text('Gallery'), findsOneWidget);
+    expect(find.text('Camera'), findsOneWidget);
   });
 }
