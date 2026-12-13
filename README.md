@@ -16,8 +16,8 @@ College students in a fixed block section juggle several subjects per day, each 
 Because changes are announced late (room transfers, online sessions, "room TBA"), students risk missing classes or arriving at the wrong room.
 
 ### Intended Users
-* **Primary Users:** Third-year BSIT students of block section **BSIT 3 - G01** at Cebu Institute of Technology – University (CIT-U).
-* **Secondary Users (Indirect):** Class advisers and faculty who publish the block schedule and advisories through the Firebase console.
+* **Primary Users:** College and university students (demonstrated here using sample block schedule data for **BSIT 3 - G1** at Cebu Institute of Technology – University) who need a live, structured view of their daily and weekly classes.
+* **Secondary Users (Indirect):** Class advisers, block mayors, and faculty who publish schedule updates and advisories through the Firebase Realtime Database console.
 
 ### Purpose of the Application
 The application is a **read-only, single-section digital timetable**. It turns the fixed weekly block schedule into a live dashboard that always answers "what is happening now and what happens next," and it pushes a **local notification 10 minutes before every class** so students are never caught off guard.
