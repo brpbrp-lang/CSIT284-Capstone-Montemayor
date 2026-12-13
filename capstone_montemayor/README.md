@@ -1,5 +1,8 @@
 # Class Schedule / Timetable Viewer (CSIT284)
 
+> Full capstone documentation (overview, architecture, setup, screenshots, limitations) lives in the
+> [repository root README](../README.md). This file is the condensed technical summary.
+
 - **Student Name:** [John Emmanuel B. Montemayor]
 - **Workstation Number:** [WS 27]
 - **Section:** BSIT 3 - G1

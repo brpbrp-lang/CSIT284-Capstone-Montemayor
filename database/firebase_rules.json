@@ -1,0 +1,8 @@
+{
+  "rules": {
+    "schedule": {
+      ".read": true,
+      ".write": true
+    }
+  }
+}
